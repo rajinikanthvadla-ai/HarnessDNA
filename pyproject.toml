@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "harnessdna"
+version = "0.1.0a1"
+description = "Local-first portable intelligence for AI coding agents"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "Apache-2.0"}
+authors = [{name = "Rajinikanth Vadla"}]
+classifiers = ["Development Status :: 3 - Alpha", "Operating System :: OS Independent", "Programming Language :: Python :: 3"]
+dependencies = []
+
+[project.scripts]
+hdna = "harnessdna.cli:main"
+harnessdna = "harnessdna.desktop:main"
+
+[tool.setuptools.packages.find]
+include = ["harnessdna*"]
