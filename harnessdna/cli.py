@@ -15,6 +15,7 @@ from .core import SafetyError, Store
 from .handoff import handoff
 from .mcp import serve
 from .sync import capture, plan, apply
+from .sessions import SessionStore, PARSERS
 
 
 def parser():
@@ -55,11 +56,90 @@ def parser():
     config.add_argument("--apply", action="store_true")
     sub.add_parser("mcp")
     sub.add_parser("desktop")
+    sessions = sub.add_parser("sessions", help="Universal session library (no project registration required)")
+    cmds = sessions.add_subparsers(dest="session_action", required=True)
+    for name in ("scan", "watch"):
+        scan = cmds.add_parser(name, help="Import authorized local session archives")
+        scan.add_argument("--agents", nargs="+", choices=list(PARSERS), default=list(PARSERS))
+        scan.add_argument("--consent", action="store_true", help="Allow reading local chat history")
+        scan.add_argument("--opencode-cli", action="store_true", help="Also invoke the local OpenCode session export CLI (opt-in)")
+        if name == "watch":
+            scan.add_argument("--interval", type=int, default=10)
+    imp = cmds.add_parser("import")
+    imp.add_argument("agent", choices=list(PARSERS))
+    imp.add_argument("file")
+    imp.add_argument("--workspace", default="", help="Workspace metadata for Cursor exports")
+    ls = cmds.add_parser("list")
+    ls.add_argument("--query", default="")
+    ls.add_argument("--agent", choices=list(PARSERS), default="")
+    ls.add_argument("--workspace", default="")
+    ls.add_argument("--limit", type=int, default=100)
+    cmds.add_parser("projects")
+    show = cmds.add_parser("show")
+    show.add_argument("id")
+    show.add_argument("--offset", type=int, default=0)
+    show.add_argument("--limit", type=int, default=200)
+    att = cmds.add_parser("attach")
+    att.add_argument("ids", nargs="+")
+    att.add_argument("--to", required=True, choices=list(AGENTS))
+    att.add_argument("--target-project", required=True)
+    att.add_argument("--allow-cross-project", action="store_true")
+    forget = cmds.add_parser("forget")
+    forget.add_argument("id")
+    forget.add_argument("--yes", action="store_true")
+    notes = cmds.add_parser("global-memory")
+    notes.add_argument("--add")
+    notes.add_argument("--query", default="")
+    notes.add_argument("--delete", type=int)
     return p
 
 
 def display(value):
     print(json.dumps(value, indent=2, ensure_ascii=True))
+
+
+def session_command(args, store):
+    hub = SessionStore(store)
+    action = args.session_action
+    if action in {"scan", "watch"}:
+        if not args.consent:
+            raise SafetyError("Session archives contain private chats. Pass --consent only after reviewing SECURITY.md.")
+        if action == "watch" and not 2 <= args.interval <= 3600:
+            raise SafetyError("Watch interval must be 2–3600 seconds.")
+        while True:
+            display(hub.scan(args.agents))
+            if args.opencode_cli and "opencode" in args.agents:
+                display({"opencode_cli": hub.refresh_opencode()})
+            if action == "scan":
+                break
+            time.sleep(args.interval)
+    elif action == "import":
+        ident, changed = hub.ingest(args.agent, args.file, args.workspace, force=True)
+        display({"id": ident, "updated": changed})
+    elif action == "list":
+        display(hub.list(args.query, args.agent, args.workspace, args.limit))
+    elif action == "projects":
+        display(hub.projects())
+    elif action == "show":
+        display(hub.get(args.id, args.limit, args.offset))
+    elif action == "attach":
+        display(hub.attach(args.ids, args.to, args.target_project, args.allow_cross_project))
+    elif action == "forget":
+        if not args.yes:
+            raise SafetyError("Forgetting deletes indexed chat and related attachments. Confirm with --yes.")
+        hub.forget(args.id)
+        display({"forgotten": args.id})
+    elif action == "global-memory":
+        if args.add is not None and args.delete is not None:
+            raise SafetyError("Choose either add or delete.")
+        if args.add is not None:
+            display({"id": hub.global_note(args.add), "scope": "all connected projects"})
+        elif args.delete is not None:
+            hub.delete_note(args.delete)
+            display({"deleted": args.delete})
+        else:
+            display(hub.global_notes(args.query))
+    return 0
 
 
 def main(argv=None):
@@ -70,6 +150,8 @@ def main(argv=None):
         return 0
     try:
         store = Store()
+        if args.action == "sessions":
+            return session_command(args, store)
         project, root = store.project(args.project)
         action = args.action
         if action == "init":

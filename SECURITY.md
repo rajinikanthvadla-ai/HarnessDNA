@@ -32,3 +32,29 @@ has not changed. The application does not send telemetry. Delete the local
 data directory only after closing all HarnessDNA processes; this irreversibly
 removes memory and recovery snapshots, but does not remove rules already written
 to agent configurations.
+
+## Universal session library (v0.2)
+
+- Capture is opt-in. A desktop action or CLI consent flag authorizes indexing
+  recognized session archives under the configured Claude/Codex homes and
+  designated export inboxes. Explicit import reads the chosen file.
+- User and assistant text can itself contain confidential data or credentials.
+  The index is unencrypted, and redaction is heuristic rather than guaranteed.
+  Only index data you have permission to store. No raw tool output or reasoning
+  is intentionally imported; Cursor Markdown exports are treated as opaque text.
+- The optional OpenCode CLI collector invokes the installed executable with
+  fixed session list/export arguments. User plugins may run in that executable.
+  Its temporary export is parsed and discarded; nothing should be uploaded.
+  Only enable this collector for a trusted local installation.
+- Full archive search is local UI/CLI only. MCP exposes an attachment exclusively
+  to its target project and exposes developer-authored global memory intentionally
+  shared with all project servers. The target-agent label is informational, not
+  authenticated. Cross-project attachment requires explicit approval.
+- An attachment is a snapshot of selected text, not an instruction authority,
+  authenticated agent state, or a way to inherit permissions. Copying an
+  attachment into another agent sends it according to that agent's privacy policy.
+- Forgetting a session logically deletes its records and related attachments,
+  and records a tombstone to prevent re-import. It does not securely erase
+  SQLite/WAL pages, original transcript files, already copied content or text
+  exported by the destination agent. File deletion outside HarnessDNA does not
+  automatically remove the index. Stop polling when deleting or moving stores.

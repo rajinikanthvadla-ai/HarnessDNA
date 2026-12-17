@@ -11,6 +11,7 @@ from .config import init, profile, mcp_snippets, registration_plan
 from .core import Store
 from .handoff import handoff
 from .sync import capture, plan, apply
+from .session_ui import SessionWorkspace
 
 NAVY = "#101827"
 PURPLE = "#7056d9"
@@ -24,7 +25,7 @@ class App:
         self.steps = []
         self.watch = tk.BooleanVar(value=False)
         self.autosync = tk.BooleanVar(value=False)
-        self.status = tk.StringVar(value="Choose a project to begin.")
+        self.status = tk.StringVar(value="Browse all sessions, or open a project to sync its rules.")
         self.path = tk.StringVar(value="No project selected")
         window.title("HarnessDNA — One Intelligence. Every Agent.")
         window.geometry("1120x760")
@@ -49,6 +50,7 @@ class App:
         ttk.Label(outer, textvariable=self.path, font=("TkDefaultFont", 11, "bold")).pack(anchor="w", pady=(0, 12))
         self.tabs = ttk.Notebook(outer)
         self.tabs.pack(fill="both", expand=True)
+        self.session_workspace = SessionWorkspace(self)
         self._overview()
         self._memory()
         self._sync()

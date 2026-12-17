@@ -2,59 +2,55 @@
 
 **One Intelligence. Every Agent.**
 
-A local-first intelligence workspace for AI coding agents. Keep project context,
-developer knowledge, compatible project rules and the same memory MCP server
-available when you move between Claude Code, Codex, Cursor and OpenCode.
+The universal, local-first session and intelligence layer for AI coding agents.
+Search conversations across all your projects. Attach selected sessions to a new
+agent. Continue work with portable context instead of rebuilding your knowledge.
 
 HarnessDNA is an independent open-source project founded by **Rajinikanth Vadla**.
 
-> **Status: v0.1.0-alpha.1 — early development.** The core works against local
-> fixtures. Native client interoperability and packaged macOS/Windows builds
-> need real-device verification. Do not use it with confidential projects
-> until you have reviewed the security model.
+> **v0.2.0-alpha.1 — experimental.** The session adapters, storage and MCP
+> handoff are tested using synthetic provider-shaped fixtures. Real client
+> versions and native desktop binaries still need validation. Review
+> [the security policy](SECURITY.md) before indexing private conversations.
 
-## Why HarnessDNA?
+## One session library
 
-Agent-specific instruction files and tools can fragment project knowledge.
-HarnessDNA keeps a single project-scoped store, records where knowledge came
-from, requests human approval, and renders shared context into each supported
-agent's native project rules. It also exposes memory over local MCP and creates
-portable handoffs for unfinished tasks.
+HarnessDNA indexes local conversation archives across workspaces, without
+requiring you to register each project individually. It identifies supported
+records, captures user and assistant text, reduces duplicate events, and
+does not intentionally collect tool outputs, hidden reasoning or credential
+stores. Imported text stays on the device.
 
 ```mermaid
 flowchart LR
-  C[Claude Code] <--> A[Project adapters]
-  D[Codex] <--> A
-  U[Cursor] <--> A
-  O[OpenCode] <--> A
-  A <--> R[Capture and review]
-  R <--> M[(Local SQLite memory)]
-  M <--> S[Managed rule sync]
-  M <--> P[Project-scoped MCP]
-  M <--> H[Handoff summary]
-  UI[Desktop and CLI] <--> R
-  UI <--> S
-  UI <--> H
+  C[Claude Code archive] --> A[Session collectors]
+  D[Codex archives] --> A
+  O[OpenCode CLI and exports] --> A
+  U[Cursor Markdown exports] --> A
+  A --> S[(Global session index)]
+  S --> UI[Desktop and CLI search]
+  S --> H[Explicit multi-session attachment]
+  H --> M[Target workspace MCP]
+  H --> P[Copyable continuation context]
+  G[Developer global notes] --> M
+  R[Approved project memory] --> M
 ```
 
-## Alpha capabilities
+| Integration | Conversation capture | Attachment |
+| --- | --- | --- |
+| Claude Code | Opt-in local JSONL scan and polling | MCP / copied context |
+| Codex | Opt-in live and archived JSONL scan and polling | MCP / copied context |
+| Cursor | Explicit Markdown exports; optional watched import inbox | MCP / copied context |
+| OpenCode | JSON export import; optional local CLI list/export polling | MCP / copied context |
 
-- Discover local CLI executables, config directory evidence and project rules.
-- Capture project rule and skill Markdown as pending, deduplicated records.
-- Review, approve, reject and search memory with per-project isolation.
-- Preview and apply shared project rules; preserve native content and recover
-  snapshots if the target has not changed.
-- Poll project files and capture new knowledge while the application or CLI
-  watch process is running; optionally synchronize approved context.
-- Register the same project-bound memory MCP server in compatible project
-  configs, with preview, conflict refusal and rollback.
-- Create an agent handoff containing a user-written task summary, Git status
-  and approved project context.
-- Run without a hosted backend, LLM API keys or telemetry.
+The archive parsers are experimental and version-dependent. Cursor does not
+have a verified automatic native history adapter yet. Only supported text
+records are collected; not every event or proprietary internal session state
+is portable. Attachments are bounded snapshots, not native chat replay.
 
 ## Quick start
 
-Install Python 3.11 or newer (including Tk for the desktop), then:
+Install Python 3.11 or newer (including Tk for the desktop).
 
 ```sh
 git clone https://github.com/rajinikanthvadla-ai/HarnessDNA.git
@@ -74,65 +70,128 @@ On Windows PowerShell:
 .venv\Scripts\Activate.ps1
 ```
 
-Install the local package and open the GUI:
-
 ```sh
 python -m pip install .
 harnessdna
 ```
 
-You can also run from the cloned repository without installing any third-party
-runtime packages: `python -m harnessdna desktop`.
+Alternatively run `python -m harnessdna desktop` from the cloned repository.
 
-### First CLI workflow
+The **All sessions** tab works without opening a project. Choose Capture all
+archives after reviewing the consent prompt. Search across workspaces, select
+multiple rows, choose a target agent and folder, and create an attachment.
+Copy the full attachment or the MCP retrieval prompt. Start a new session in
+the target agent and paste the selected context or retrieval prompt.
 
-Run from your target project or pass `--project /path/to/project` **before**
-the subcommand. Start with a disposable project.
-
-```sh
-hdna init
-hdna discover
-hdna capture
-hdna memory --state pending
-hdna remember "Use FastAPI for the API and pytest for verification."
-hdna memory --state pending
-hdna approve 1
-hdna sync
-hdna sync --apply
-hdna configure-mcp
-hdna configure-mcp --apply
-hdna handoff claude codex --task "Finish authentication tests; review current changes."
-```
-
-Replace `1` with the ID you have actually reviewed. The agent-specific
-configuration must be trusted by the client; reopen or restart its session as
-required. On an existing project, always review the preview. The MCP registration
-stores an absolute local executable path, so do not commit machine-specific
-generated config. For OpenCode v1, use `--opencode-version 1`.
-
-### Continuous local sync
+## CLI: universal capture and discovery
 
 ```sh
-hdna watch
-# Optional: also write approved context when it changes
-hdna watch --apply
+hdna sessions scan --consent
+hdna sessions projects
+hdna sessions list --query authentication
+hdna sessions list --agent codex
+hdna sessions show SESSION_ID
+hdna sessions watch --consent --interval 10
 ```
 
-Stop with Ctrl+C. This is polling, not an OS background service. The desktop
-provides corresponding capture and auto-sync toggles while it is open.
+Capture requires explicit consent because conversation archives may contain
+private or proprietary data. The watch command polls until Ctrl+C.
+The desktop's opt-in Auto capture setting operates while the window is open.
+No always-on OS service is installed.
 
-### Recovery
+To add OpenCode CLI capture (current CLI versions supporting session export):
 
 ```sh
-hdna history
-hdna rollback 1
-hdna memory --query authentication
+hdna sessions scan --agents opencode --consent --opencode-cli
 ```
 
-Use the actual snapshot ID. Turn off auto-sync before restoring a snapshot.
-Rollback refuses if the target has since changed. The store is local, not encrypted.
+This explicitly invokes the installed OpenCode CLI, using at most the 50 most
+recent sessions per scan. Its own user plugins/configuration may load. Older
+versions may require manual JSON export instead. For Cursor, use its built-in
+Export Chat feature, then import the Markdown file. For OpenCode export a
+session using the command supported by your installed version.
 
-## Client integration matrix (alpha targets)
+```sh
+hdna sessions import cursor conversation.md --workspace /path/to/project
+hdna sessions import opencode session.json
+```
+
+For watched exports, place Cursor Markdown under the local data directory's
+`imports/cursor/` and OpenCode JSON under `imports/opencode/`. These directories
+are not created or populated automatically. Cursor inbox exports lack project
+metadata; associate them explicitly or approve cross-project attachment.
+
+## CLI: continue from any supported agent
+
+Find session IDs using `hdna sessions list`. To attach two selected sessions:
+
+```sh
+hdna sessions attach SESSION_ID_1 SESSION_ID_2 --to claude --target-project /path/to/project
+```
+
+By default cross-project attachment is rejected. Use
+`--allow-cross-project` only when you authorize that transfer.
+
+The output includes an immutable context snapshot and a retrieval prompt.
+Either paste the snapshot directly into a new conversation or configure the
+target project's HarnessDNA MCP server and paste the retrieval prompt.
+
+```sh
+hdna --project /path/to/project configure-mcp --agents claude
+hdna --project /path/to/project configure-mcp --agents claude --apply
+```
+
+Review the preview first. Restart the target agent, approve its MCP registration
+as necessary, then paste the generated prompt. The target project's MCP server
+can retrieve the explicitly created attachment, not arbitrarily browse the
+whole session library. The target-agent label is informational; the security
+boundary is the explicitly configured project. A new native session is created
+by the user in their chosen agent, not by HarnessDNA.
+
+## Shared global and project memory
+
+Global notes are developer-created and explicitly visible to all configured
+HarnessDNA project MCP servers:
+
+```sh
+hdna sessions global-memory --add "Prefer type hints and run tests before committing."
+hdna sessions global-memory --query tests
+hdna sessions global-memory --delete 1
+```
+
+Project-scoped memory remains available separately:
+
+```sh
+hdna --project /path/to/project init
+hdna --project /path/to/project capture
+hdna --project /path/to/project memory --state pending
+hdna --project /path/to/project approve 1
+hdna --project /path/to/project sync
+hdna --project /path/to/project sync --apply
+hdna --project /path/to/project handoff claude codex --task "Finish authentication tests."
+```
+
+Replace IDs with the actual reviewed entries. The project sync engine
+preserves native user rules, previews compatible changes, and records local
+recovery snapshots. `hdna watch` handles project rules separately from
+`hdna sessions watch`.
+
+## Privacy and recovery
+
+```sh
+hdna sessions forget SESSION_ID --yes
+hdna --project /path/to/project history
+hdna --project /path/to/project rollback SNAPSHOT_ID
+```
+
+Forgetting a session removes its logical index records and related attachments,
+and blocks reimport of that session ID. It does not remove original agent logs,
+clipboard copies or guarantee physical erasure from SQLite storage.
+The database is not encrypted. Pattern redaction cannot guarantee removal of
+all secrets; only index workspaces you are allowed to capture. The application
+does not send telemetry or use a hosted backend.
+
+## Client configuration
 
 | Agent | Shared project rules | Project MCP registration |
 | --- | --- | --- |
@@ -141,33 +200,15 @@ Rollback refuses if the target has since changed. The store is local, not encryp
 | Cursor | `.cursor/rules/harnessdna.mdc` | `.cursor/mcp.json` |
 | OpenCode | `AGENTS.md` | `opencode.json` (v1/v2) |
 
-Rules are updated only within clearly delimited managed sections. Codex and
-OpenCode share a single AGENTS.md target. Cursor-specific rule applicability,
-config trust and client's own instruction precedence remain client-controlled.
-Generates configuration via `hdna mcp-config` if manual registration is preferred.
-JSONC and conflicting entries are intentionally not overwritten.
+The project config registration stores a local absolute executable path.
+Do not commit generated machine-specific config. JSONC and conflicts are
+intentionally not overwritten. Use `hdna mcp-config` for snippets and
+`--opencode-version 1` for older OpenCode configuration.
 
-References: [Claude Code](https://code.claude.com/docs/en/overview),
-[Codex](https://developers.openai.com/codex/),
+References: [Claude Code sessions](https://code.claude.com/docs/en/how-claude-code-works),
+[Codex rollout implementation](https://github.com/openai/codex/tree/main/codex-rs/rollout),
 [Cursor rules](https://cursor.com/docs/context/rules),
-[OpenCode instructions](https://opencode.ai/docs/instructions/),
-[OpenCode MCP](https://opencode.ai/docs/mcp-servers/).
-
-## Security and limits
-
-HarnessDNA never automatically imports raw sessions, private keys, login state,
-agent permissions, or API credentials. Pattern-based redaction is incomplete.
-Review every captured record; an agent-generated proposal remains pending.
-Local backups may contain original project-file content, and the database is
-not encrypted. Do not select projects containing secrets in rules or settings.
-Approved memory is data, not a new authority or a system prompt.
-See [SECURITY.md](SECURITY.md) and [Architecture](docs/ARCHITECTURE.md).
-
-This alpha does **not** replay proprietary chat history, execute other agents,
-transfer billing or model settings, install executable skills, synchronize
-global user settings, or guarantee agent adherence. It does not silently
-replace entire configuration files with cross-provider copies. There is no
-automatic login, cloud sync, signed installer, or always-on OS daemon yet.
+[OpenCode CLI commands](https://opencode.ai/docs/cli/commands).
 
 ## Development
 
@@ -176,16 +217,17 @@ python -m unittest discover -s tests -v
 python -m compileall -q harnessdna
 ```
 
-The CI workflow defines source tests on Linux, macOS and Windows and experimental
-desktop/CLI packaging. See [Build and packaging](docs/BUILD.md).
+See [architecture](docs/ARCHITECTURE.md), [security](SECURITY.md),
+and [build and packaging](docs/BUILD.md).
 
 ## Roadmap
 
-- Broader supported-client compatibility tests and native packaging.
-- Explicit user-approved session import adapters and provenance-aware retrieval.
+- Validate real-world client session formats and native app packages.
+- Cursor automatic history adapter using a supported integration, where available.
+- Incremental high-volume ingestion and migration to new provider schemas.
+- Direct native session launch, explicit per-agent authorization and encrypted memory.
 - Safe declarative skills and compatible settings distribution.
-- Versioned protocol and public agent handoff benchmarks.
-- Signed installers, stronger local secret handling and optional encrypted sync.
+- Signed installers and versioned interoperability benchmarks.
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 Licensed under [Apache-2.0](LICENSE).

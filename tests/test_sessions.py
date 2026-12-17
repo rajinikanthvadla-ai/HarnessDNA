@@ -1,0 +1,190 @@
+"""Synthetic provider-shaped transcript fixtures; no private user conversations."""
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from harnessdna.core import Store, SafetyError
+from harnessdna.sessions import SessionStore, MAX_ATTACHMENT
+from harnessdna.mcp import handle
+
+
+class SessionTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.root = self.base / "project-a"
+        self.other = self.base / "project-b"
+        self.root.mkdir()
+        self.other.mkdir()
+        self.store = Store(self.base / "data")
+        self.hub = SessionStore(self.store)
+        self.pid, _ = self.store.project(self.root)
+
+    def write_jsonl(self, path, rows):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        return path
+
+    def codex(self, folder=None, native="cx-1", workspace=None):
+        path = (folder or self.base) / f"rollout-{native}.jsonl"
+        return self.write_jsonl(path, [
+            {"type":"session_meta","timestamp":"2026-01-01T12:00:00Z","payload":{"id":native,"cwd":str(workspace or self.root)}},
+            {"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"internal instructions"}]}},
+            {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Build authentication"}]}},
+            {"type":"event_msg","timestamp":"2026-01-01T12:01:00Z","payload":{"type":"user_message","message":"Build authentication"}},
+            {"type":"event_msg","timestamp":"2026-01-01T12:02:00Z","payload":{"type":"agent_message","message":"Use JWT with pytest"}},
+            {"type":"response_item","payload":{"type":"function_call_output","output":"private terminal results"}},
+        ])
+
+    def claude(self, folder=None, native="cl-1", workspace=None):
+        path = (folder or self.base) / f"{native}.jsonl"
+        return self.write_jsonl(path, [
+            {"type":"user","uuid":"m1","sessionId":native,"cwd":str(workspace or self.other),"message":{"role":"user","content":"Review the database"}},
+            {"type":"assistant","uuid":"m2","sessionId":native,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"hidden reasoning"},{"type":"text","text":"Use PostgreSQL"},{"type":"tool_use","input":{"private":"do not index"}}]}},
+            {"type":"user","uuid":"m3","sessionId":native,"message":{"role":"user","content":[{"type":"tool_result","content":"secret tool output"}]}},
+            {"type":"assistant","uuid":"m4","sessionId":native,"isSidechain":True,"message":{"role":"assistant","content":"subagent hidden"}},
+        ])
+
+    def test_discovery_across_all_workspaces(self):
+        codex = self.base / "codex"
+        claude = self.base / "claude"
+        self.codex(codex)
+        self.claude(claude)
+        roots = [("claude",claude,"*.jsonl"),("codex",codex,"rollout-*.jsonl")]
+        report = self.hub.scan(roots=roots)
+        self.assertEqual(2, report["updated"])
+        self.assertEqual(2, len(self.hub.projects()))
+        self.assertEqual(1, len(self.hub.list(query="PostgreSQL")))
+        self.assertEqual(0, self.hub.scan(roots=roots)["updated"])
+        self.assertEqual(1, len(self.hub.list(agent="codex")))
+
+    def test_codex_deduplicate_and_filter(self):
+        ident, _ = self.hub.ingest("codex",self.codex())
+        messages = self.hub.get(ident)["messages"]
+        self.assertEqual(["Build authentication","Use JWT with pytest"],[m["body"] for m in messages])
+        self.assertNotIn("private terminal results", str(messages))
+        self.assertNotIn("internal instructions", str(messages))
+
+    def test_claude_filter(self):
+        ident, _ = self.hub.ingest("claude",self.claude())
+        messages = self.hub.get(ident)["messages"]
+        self.assertEqual(["Review the database","Use PostgreSQL"], [m["body"] for m in messages])
+
+    def test_active_session_update_and_partial_tail(self):
+        path = self.codex()
+        ident, _ = self.hub.ingest("codex",path)
+        with path.open("a",encoding="utf-8") as f:
+            f.write(json.dumps({"type":"event_msg","timestamp":"2026-01-01T12:03:00Z","payload":{"type":"user_message","message":"Run tests"}})+"\n")
+            f.write('{"type":"event_msg"')
+        second, updated = self.hub.ingest("codex",path)
+        self.assertEqual(ident,second)
+        self.assertTrue(updated)
+        self.assertEqual(3,self.hub.get(ident)["total"])
+
+    def test_cursor_export(self):
+        path = self.base / "cursor.md"
+        path.write_text("# Cursor conversation\n\nUse Redis.\napi_key=private-test-token",encoding="utf-8")
+        ident, _ = self.hub.ingest("cursor", path, str(self.root))
+        row = self.hub.get(ident)
+        self.assertEqual("transcript",row["messages"][0]["role"])
+        self.assertNotIn("private-test-token",str(row))
+        self.assertIn("Redis",str(row))
+        self.assertEqual(str(self.root),row["directory"])
+
+    def test_opencode_export(self):
+        path = self.base / "open.json"
+        path.write_text(json.dumps({"info":{"id":"ses_1","directory":str(self.root),"title":"API"},
+            "messages":[{"info":{"role":"user"},"parts":[{"type":"text","text":"Make API"}]},
+                        {"type":"assistant","content":[{"type":"text","text":"Done"},{"type":"tool","text":"hidden"}]}]}),encoding="utf-8")
+        ident, _ = self.hub.ingest("opencode",path)
+        self.assertEqual(["Make API","Done"],[m["body"] for m in self.hub.get(ident)["messages"]])
+
+    def test_opencode_cli_invocation(self):
+        listing = [{"id":"ses_good","updated":100},{"id":"--danger","updated":1}]
+        exported = {"info":{"id":"ses_good","directory":str(self.root)},"messages":[{"type":"user","content":[{"type":"text","text":"Hello"}]}]}
+        calls = []
+        def fake_run(args, **kwargs):
+            calls.append(args)
+            kwargs["stdout"].write(json.dumps(listing if args[2] == "list" else exported).encode())
+        with patch("harnessdna.sessions.shutil.which",return_value="/fake/opencode"), patch("harnessdna.sessions.subprocess.run",side_effect=fake_run):
+            self.assertEqual(1,self.hub.refresh_opencode()["updated"])
+            self.assertEqual(0,self.hub.refresh_opencode()["updated"])
+        self.assertEqual([["/fake/opencode","session","list","--max-count","50","--format","json"],
+                          ["/fake/opencode","session","export","ses_good"],
+                          ["/fake/opencode","session","list","--max-count","50","--format","json"]],calls)
+
+    def test_malformed_archive_does_not_destroy_data(self):
+        path = self.codex()
+        ident, _ = self.hub.ingest("codex",path)
+        with path.open("a",encoding="utf-8") as f:
+            f.write("not JSON\n")
+        with self.assertRaises(SafetyError):
+            self.hub.ingest("codex",path)
+        self.assertEqual(2,self.hub.get(ident)["total"])
+
+    def test_attachment_mcp_scope_and_multiple_sessions(self):
+        a, _ = self.hub.ingest("codex",self.codex())
+        b, _ = self.hub.ingest("claude",self.claude())
+        with self.assertRaises(SafetyError):
+            self.hub.attach([a,b],"claude",self.root)
+        result = self.hub.attach([a,b],"claude",self.root,True)
+        self.assertIn("Use JWT",result["body"])
+        self.assertIn("PostgreSQL",result["body"])
+        self.assertIn(result["id"],result["prompt"])
+        request={"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"session_attachment_get","arguments":{"attachment_id":result["id"]}}}
+        reply = handle(self.store,self.pid,request)
+        self.assertFalse(reply["result"].get("isError"))
+        self.assertIn("PostgreSQL",reply["result"]["content"][0]["text"])
+        other, _ = self.store.project(self.other)
+        reply = handle(self.store,other,request)
+        self.assertTrue(reply["result"]["isError"])
+
+    def test_forget_drops_attachments_and_prevents_reingest(self):
+        path = self.codex()
+        ident, _ = self.hub.ingest("codex",path)
+        att=self.hub.attach([ident],"claude",self.root)
+        self.hub.forget(ident)
+        self.assertEqual([], self.hub.list())
+        self.assertEqual((None, False),self.hub.ingest("codex",path,force=True))
+        with self.assertRaises(SafetyError):
+            self.hub.attachment(self.pid,att["id"])
+        self.assertTrue(path.exists())
+
+    def test_global_note_visible_in_multiple_projects(self):
+        ident=self.hub.global_note("Use type hints.")
+        for root in (self.root,self.other):
+            pid,_=self.store.project(root)
+            reply=handle(self.store,pid,{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"global_memory_search","arguments":{"query":"type hints"}}})
+            self.assertIn("Use type hints.", reply["result"]["content"][0]["text"])
+        self.hub.delete_note(ident)
+        self.assertEqual([],self.hub.global_notes())
+
+    def test_attachment_bounded(self):
+        path=self.base/"large.jsonl"
+        rows=[{"type":"session_meta","payload":{"id":"large","cwd":str(self.root)}}]
+        rows += [{"type":"event_msg","payload":{"type":"user_message","message":"x"*30000}} for _ in range(6)]
+        self.write_jsonl(path,rows)
+        ident,_=self.hub.ingest("codex",path)
+        attachment=self.hub.attach([ident],"claude",self.root)
+        self.assertLessEqual(len(attachment["body"]),MAX_ATTACHMENT)
+        self.assertIn("truncated",attachment["body"])
+
+    def test_symlink_archive_ignored(self):
+        target=self.codex()
+        folder=self.base/"archives"
+        folder.mkdir()
+        try:
+            (folder/"rollout-link.jsonl").symlink_to(target)
+        except OSError:
+            self.skipTest("Symlinks not available")
+        result=self.hub.scan(roots=[("codex",folder,"rollout-*.jsonl")])
+        self.assertEqual(0,result["updated"])
+        self.assertEqual([],self.hub.list())
+
+
+if __name__ == "__main__":
+    unittest.main()

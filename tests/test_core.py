@@ -145,7 +145,7 @@ class CoreTests(unittest.TestCase):
         lines = [json.loads(line) for line in out.getvalue().splitlines()]
         self.assertEqual(2, len(lines))
         self.assertEqual("2025-06-18", lines[0]["result"]["protocolVersion"])
-        self.assertEqual(2, len(lines[1]["result"]["tools"]))
+        self.assertEqual(4, len(lines[1]["result"]["tools"]))
 
     def test_mcp_config_merge_and_restore(self):
         config = self.root / ".mcp.json"
@@ -181,7 +181,7 @@ class CoreTests(unittest.TestCase):
         self.assertIn("finish tests", result)
         self.assertIn("architecture decision", result)
         self.assertIn("Codex", result)
-        self.assertIn(str(self.root), str(mcp_snippets(self.root)))
+        self.assertIn(str(self.root), mcp_snippets(self.root)["claude_project_mcp_json"]["mcpServers"]["harnessdna"]["args"])
 
 
 if __name__ == "__main__":

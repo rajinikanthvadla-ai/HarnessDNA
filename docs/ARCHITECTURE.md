@@ -49,3 +49,35 @@ versions on supported OSes. The alpha uses known project file conventions;
 client-specific configuration trust, reload behavior and precedence must be
 verified by integration tests. Avoid relying on undocumented session database
 formats.
+
+## Universal sessions (v0.2)
+
+`sessions.py` adds a global session catalog and a separate ordered message table
+in the local SQLite database. Provider-qualified native session identifiers
+become stable internal IDs. Workspace metadata is evidence from the transcript,
+not authorization to read arbitrary directories. Cursor Markdown is indexed
+as opaque transcript text with a content hash identity.
+
+A bounded scanner walks known local archive and export paths without following
+directory symlinks. Changed files are re-parsed and replaced in a transaction;
+unchanged signatures are skipped. An unfinished JSONL tail is ignored until
+the next successful poll. Invalid files leave the previous indexed copy intact.
+Duplicate provider session IDs collapse to one catalog entry, with a conservative
+guard against overwriting a longer archive with a shorter copy. This is not
+an incremental byte-offset parser and scan size limits apply.
+
+An opt-in OpenCode collector calls local, fixed CLI session list/export
+commands, caches update metadata when available, and uses the same store.
+No provider APIs or account credentials are accessed by HarnessDNA itself.
+
+Attachment creation selects up to ten sessions, confirms workspace boundaries,
+and bounds context size. It stores a project-bound immutable snapshot with a
+random ID. The project MCP tool can fetch only an attachment whose target
+project matches its bound project ID. Full library search is not an agent tool.
+Cross-project import requires explicit user authorization. Target-agent name
+is metadata, not a security principal. Logical forgetting removes related
+attachments and prevents automatic reimport.
+
+The desktop session workspace runs archive capture on a background thread
+and can poll every ten seconds while open. CLI polling is available separately.
+Both require explicit local-history consent.
