@@ -8,6 +8,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from .adapters import AGENTS
 from .sessions import SessionStore
+from . import activation
 
 
 class SessionWorkspace:
@@ -17,8 +18,10 @@ class SessionWorkspace:
         self.events = queue.Queue()
         self.busy = False
         self.last_attachment = None
-        self.watch = tk.BooleanVar(value=False)
-        self.opencode_cli = tk.BooleanVar(value=False)
+        prefs = activation.load_settings(app.store)
+        self.capture_agents = prefs["agents"] or list(AGENTS)
+        self.watch = tk.BooleanVar(value=prefs["auto_capture"])
+        self.opencode_cli = tk.BooleanVar(value=prefs["opencode_cli"])
         self.query = tk.StringVar()
         self.agent = tk.StringVar(value="all")
         self.target = tk.StringVar(value="claude")
@@ -39,11 +42,12 @@ class SessionWorkspace:
         ttk.Button(filters, text="Refresh", command=self.refresh).pack(side="right")
         controls = ttk.Frame(panel)
         controls.pack(fill="x", pady=(0, 8))
-        ttk.Button(controls, text="Capture all archives", command=self.confirm_scan, style="Accent.TButton").pack(side="left", padx=(0, 8))
+        ttk.Button(controls, text="Activate HarnessDNA", command=self.activate, style="Accent.TButton").pack(side="left", padx=(0, 8))
+        ttk.Button(controls, text="Capture now", command=self.confirm_scan).pack(side="left", padx=(0, 8))
         ttk.Button(controls, text="Import export file", command=self.import_export).pack(side="left", padx=(0, 8))
         ttk.Checkbutton(controls, text="Auto capture", variable=self.watch, command=self.toggle_watch).pack(side="left")
         ttk.Checkbutton(controls, text="OpenCode CLI", variable=self.opencode_cli, command=self.toggle_opencode).pack(side="left", padx=8)
-        self.scan_status = ttk.Label(panel, text="Local library. Capture is opt-in; Cursor and OpenCode use exported files.", wraplength=820)
+        self.scan_status = ttk.Label(panel, text="Activate once to connect supported agents, then search and attach sessions.", wraplength=820)
         self.scan_status.pack(anchor="w", pady=(0, 7))
         self.table = ttk.Treeview(panel, columns=("agent", "title", "directory", "messages"), show="headings", height=8, selectmode="extended")
         for key, label, width in (("agent", "Agent", 80), ("title", "Conversation", 295),
@@ -82,6 +86,49 @@ class SessionWorkspace:
         self.refresh()
         app.window.after(250, self.poll)
         app.window.after(10000, self.tick)
+        if self.watch.get():
+            app.window.after(500, self.start_scan)
+
+    def activate(self):
+        dialog = tk.Toplevel(self.app.window)
+        dialog.title("Activate HarnessDNA")
+        dialog.transient(self.app.window)
+        dialog.grab_set()
+        dialog.geometry("560x430")
+        panel = ttk.Frame(dialog, padding=18)
+        panel.pack(fill="both", expand=True)
+        ttk.Label(panel, text="Connect once. Use every project.", font=("TkDefaultFont", 16, "bold")).pack(anchor="w")
+        ttk.Label(panel, text="HarnessDNA adds its own user-level MCP entry to the selected agents. Close running agents first, then restart them after activation.", wraplength=490).pack(anchor="w", pady=12)
+        found = set(activation.detected_agents())
+        selected = {name: tk.BooleanVar(value=name in found) for name in AGENTS}
+        for name, info in AGENTS.items():
+            ttk.Checkbutton(panel, text=info["label"] + ("  ·  detected" if name in found else "  ·  not detected"), variable=selected[name]).pack(anchor="w", pady=3)
+        capture = tk.BooleanVar(value=False)
+        ttk.Checkbutton(panel, text="Allow local chat capture and auto-sync while app is open", variable=capture).pack(anchor="w", pady=(14, 0))
+        ttk.Label(panel, text="Private conversations stay in an unencrypted local index. Choose only workspaces you are authorized to capture.", wraplength=490).pack(anchor="w", pady=5)
+        def connect():
+            agents = [name for name, value in selected.items() if value.get()]
+            if not agents:
+                messagebox.showinfo("Activate", "Select at least one agent.", parent=dialog)
+                return
+            try:
+                plan = activation.prepare(agents)
+                details = "\n".join(f"{r['agent']}: {r['status']} ({r['path']})" for r in activation.public(plan))
+                if not messagebox.askyesno("Review activation", details + "\n\nAdd HarnessDNA's global MCP entry to the ready configurations?", parent=dialog):
+                    return
+                results = activation.apply(plan)
+                self.capture_agents = agents
+                self.watch.set(capture.get())
+                activation.save_settings(self.app.store, agents, capture.get(), self.opencode_cli.get())
+                report = "\n".join(f"{r['agent']}: {r['status']} {r['detail']}" for r in results)
+                dialog.destroy()
+                self.scan_status.configure(text="Activation saved. Restart connected agents. Select a chat and create an attachment.")
+                messagebox.showinfo("Activation results", report + "\n\nRestart agents; confirm harnessdna_global appears in their MCP tools.", parent=self.app.window)
+                if capture.get():
+                    self.start_scan()
+            except Exception as exc:
+                messagebox.showerror("Activation", str(exc), parent=dialog)
+        ttk.Button(panel, text="Review and activate", command=connect, style="Accent.TButton").pack(anchor="e", pady=15)
 
     def refresh(self):
         selection = self.table.selection()
@@ -110,7 +157,7 @@ class SessionWorkspace:
             messagebox.showerror("Session library", str(exc))
 
     def confirm_scan(self):
-        if messagebox.askyesno("Capture conversations", "Read supported local Claude and Codex chat archives and the HarnessDNA export inbox? Chats may contain sensitive material. The local index is not encrypted."):
+        if messagebox.askyesno("Capture conversations", "Read the selected agents’ local chat archives and export inbox? Chats may contain sensitive material. The local index is not encrypted."):
             self.start_scan()
 
     def toggle_watch(self):
@@ -119,20 +166,23 @@ class SessionWorkspace:
                 self.watch.set(False)
             else:
                 self.start_scan()
+        activation.save_settings(self.app.store, self.capture_agents, self.watch.get(), self.opencode_cli.get())
 
     def toggle_opencode(self):
         if self.opencode_cli.get() and not messagebox.askyesno("OpenCode CLI", "Allow HarnessDNA to run local OpenCode session list/export commands? Your OpenCode user plugins may load. Only enable if you trust the installed CLI and its configuration."):
             self.opencode_cli.set(False)
+        activation.save_settings(self.app.store, self.capture_agents, self.watch.get(), self.opencode_cli.get())
 
     def start_scan(self):
         if self.busy:
             return
         self.busy = True
         self.scan_status.configure(text="Capturing session archives…")
-        include_opencode = self.opencode_cli.get()
+        include_opencode = self.opencode_cli.get() and "opencode" in self.capture_agents
+        agents = list(self.capture_agents)
         def worker():
             try:
-                result = self.hub.scan()
+                result = self.hub.scan(agents)
                 if include_opencode:
                     try:
                         extra = self.hub.refresh_opencode()
@@ -198,7 +248,7 @@ class SessionWorkspace:
         try:
             self.last_attachment = self.hub.attach(ids, self.target.get(), directory, allow)
             self.app.output(self.transcript, self.last_attachment["body"])
-            self.scan_status.configure(text="Attachment created. Configure the target project's MCP or copy the attachment directly into its new session.")
+            self.scan_status.configure(text="Attachment created. Copy the retrieval prompt into the new session of your activated agent.")
         except Exception as exc:
             messagebox.showerror("Attach session", str(exc))
 

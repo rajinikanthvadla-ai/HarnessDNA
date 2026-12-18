@@ -34,25 +34,15 @@ def init(root):
 
 
 def mcp_snippets(root):
-    # In a packaged desktop executable, the same executable dispatches the MCP subcommand.
-    executable = Path(sys.executable).resolve()
-    if getattr(sys, "frozen", False) and executable.stem.lower() != "hdna":
-        name = "hdna.exe" if sys.platform == "win32" else "hdna"
-        candidates = [executable.parent / name]
-        if sys.platform == "darwin" and len(executable.parents) > 3:
-            candidates.append(executable.parents[3] / name)
-        executable = next((p for p in candidates if p.is_file()), None)
-        if executable is None:
-            raise SafetyError("Keep the companion hdna executable beside the desktop app.")
-    command = str(executable)
-    args = ["--project", str(root), "mcp"] if getattr(sys, "frozen", False) else ["-m", "harnessdna", "--project", str(root), "mcp"]
+    from .activation import executable_args
+    command, *args = executable_args(["--project", str(root), "mcp"])
     entry = {"command": command, "args": args}
     quote = lambda value: json.dumps(value, ensure_ascii=False)
     return {
         "claude_project_mcp_json": {"mcpServers": {"harnessdna": entry}},
         "cursor_project_mcp_json": {"mcpServers": {"harnessdna": entry}},
         "codex_config_toml": "[mcp_servers.harnessdna]\ncommand = " + quote(command) + "\nargs = [" + ", ".join(map(quote, args)) + "]\n",
-        "opencode_v2": {"mcp": {"servers": {"harnessdna": {"type": "local", "command": [command, *args], "enabled": True}}}},
+        "opencode_v2": {"mcp": {"servers": {"harnessdna": {"type": "local", "command": [command, *args]}}}},
         "opencode_v1": {"mcp": {"harnessdna": {"type": "local", "command": [command, *args], "enabled": True}}},
     }
 

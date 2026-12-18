@@ -1,0 +1,185 @@
+"""User-scoped, previewable connection of the four agents to HarnessDNA."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tomllib
+from pathlib import Path
+
+from .adapters import AGENTS, discover
+from .core import SafetyError, atomic_write, data_directory, safe_path
+
+SERVER = "harnessdna_global"
+MAX_CONFIG = 4 * 1024 * 1024
+
+
+def executable_args(args):
+    executable = Path(sys.executable).resolve()
+    if getattr(sys, "frozen", False):
+        if executable.stem.lower() != "hdna":
+            name = "hdna.exe" if sys.platform == "win32" else "hdna"
+            candidates = [executable.parent / name]
+            if sys.platform == "darwin" and len(executable.parents) > 3:
+                candidates.append(executable.parents[3] / name)
+            executable = next((p for p in candidates if p.is_file()), None)
+            if not executable:
+                raise SafetyError("Keep the hdna companion executable beside HarnessDNA.")
+        return [str(executable), *args]
+    return [str(executable), str(Path(__file__).with_name("entry.py").resolve()), *args]
+
+
+def config_paths(home=None, env=None):
+    home = Path.home() if home is None else Path(home)
+    env = os.environ if env is None else env
+    claude_home = Path(env["CLAUDE_CONFIG_DIR"]).expanduser() if env.get("CLAUDE_CONFIG_DIR") else home
+    return {
+        "claude": claude_home / ".claude.json",
+        "codex": Path(env.get("CODEX_HOME", str(home / ".codex"))).expanduser() / "config.toml",
+        "cursor": home / ".cursor/mcp.json",
+        "opencode": Path(env.get("XDG_CONFIG_HOME", str(home / ".config"))).expanduser() / "opencode/opencode.json",
+    }
+
+
+def _read(path):
+    # Refuse symlinks/junctions in the config path itself. The application
+    # only accesses explicitly configured user-level destinations.
+    for part in (path, *path.parents):
+        if part.is_symlink() or getattr(part, "is_junction", lambda: False)():
+            raise SafetyError("Configuration is linked; merge the snippet manually.")
+    if not path.exists():
+        return None
+    if not path.is_file():
+        raise SafetyError("Configuration is not a regular file.")
+    with path.open("rb") as file:
+        data = file.read(MAX_CONFIG + 1)
+    if len(data) > MAX_CONFIG:
+        raise SafetyError("Configuration exceeds size limit; merge manually.")
+    return data.decode("utf-8")
+
+
+def _unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise SafetyError("Config contains duplicate JSON keys; merge manually.")
+        result[key] = value
+    return result
+
+
+def _merge(agent, before, command, opencode_version):
+    command, *args = command
+    if agent == "codex":
+        source = before or ""
+        parsed = tomllib.loads(source)
+        existing = parsed.get("mcp_servers", {}).get(SERVER)
+        value = {"command": command, "args": args}
+        if existing is not None:
+            if existing == value:
+                return before
+            raise SafetyError("Existing global HarnessDNA server differs; remove or update it manually.")
+        # TOML basic string escapes follow JSON for these path and argument values.
+        block = f"[mcp_servers.{SERVER}]\ncommand = {json.dumps(command, ensure_ascii=False)}\nargs = {json.dumps(args, ensure_ascii=False)}\n"
+        after = source + ("\n\n" if source else "") + block
+        tomllib.loads(after)
+        return after
+    doc = json.loads(before, object_pairs_hook=_unique) if before is not None else {}
+    if not isinstance(doc, dict):
+        raise SafetyError("Expected JSON object.")
+    parent = doc
+    if agent == "opencode":
+        keys = ("mcp", "servers") if opencode_version == 2 else ("mcp",)
+        value = {"type": "local", "command": [command, *args]}
+        if opencode_version == 1:
+            value["enabled"] = True
+        if isinstance(doc.get("mcp"), dict):
+            old = doc["mcp"]
+            if opencode_version == 2 and any(k != "servers" for k in old):
+                raise SafetyError("OpenCode MCP schema may be v1; choose version 1 explicitly.")
+            if opencode_version == 1 and "servers" in old:
+                raise SafetyError("OpenCode MCP schema appears to be v2.")
+    else:
+        keys = ("mcpServers",)
+        value = {"command": command, "args": args}
+        if agent == "claude":
+            value["type"] = "stdio"
+    for key in keys:
+        parent = parent.setdefault(key, {})
+        if not isinstance(parent, dict):
+            raise SafetyError("Invalid MCP settings; merge manually.")
+    if SERVER in parent:
+        if parent[SERVER] == value:
+            return before
+        raise SafetyError("Existing global HarnessDNA server differs; review it manually.")
+    parent[SERVER] = value
+    return json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+
+
+def prepare(agents, paths=None, opencode_version=2):
+    if not agents or any(a not in AGENTS for a in agents):
+        raise SafetyError("Select at least one supported agent.")
+    paths = config_paths() if paths is None else paths
+    results = []
+    for agent in dict.fromkeys(agents):
+        path = paths[agent]
+        row = {"agent": agent, "path": str(path), "status": "ready", "detail": ""}
+        try:
+            if agent == "opencode" and path.with_suffix(".jsonc").exists():
+                raise SafetyError("OpenCode JSONC exists; merge global MCP settings manually.")
+            before = _read(path)
+            command = executable_args(["global-mcp", "--agent", agent])
+            after = _merge(agent, before, command, opencode_version)
+            row.update(before=before, after=after, status="configured" if after == before else "ready")
+        except (SafetyError, OSError, ValueError, TypeError, AttributeError) as exc:
+            row.update(status="blocked", detail=str(exc) if isinstance(exc, SafetyError) else "Unsupported or invalid configuration; review manually.")
+        results.append(row)
+    return results
+
+
+def public(rows):
+    # Never expose whole config files, which may contain third-party credentials.
+    return [{key: row.get(key, "") for key in ("agent", "path", "status", "detail")} for row in rows]
+
+
+def apply(rows):
+    for row in rows:
+        if row["status"] != "ready":
+            continue
+        try:
+            path = Path(row["path"])
+            if _read(path) != row["before"]:
+                raise SafetyError("Configuration changed after preview; try activation again.")
+            atomic_write(path, row["after"])
+            row["status"] = "configured"
+        except (OSError, SafetyError, UnicodeError) as exc:
+            row.update(status="blocked", detail=str(exc) if isinstance(exc, SafetyError) else "Write failed; review configuration.")
+    return public(rows)
+
+
+def settings_path(store):
+    return store.directory / "activation.json"
+
+
+def load_settings(store):
+    try:
+        doc = json.loads(settings_path(store).read_text(encoding="utf-8"))
+        if not isinstance(doc, dict):
+            return {"agents": [], "auto_capture": False}
+        agents = doc.get("agents", [])
+        if not isinstance(agents, list):
+            agents = []
+        return {"agents": [a for a in agents if isinstance(a, str) and a in AGENTS],
+                "auto_capture": doc.get("auto_capture") is True, "opencode_cli": doc.get("opencode_cli") is True}
+    except (OSError, ValueError):
+        return {"agents": [], "auto_capture": False, "opencode_cli": False}
+
+
+def save_settings(store, agents, auto_capture, opencode_cli=False):
+    if any(a not in AGENTS for a in agents):
+        raise SafetyError("Invalid activation agent selection.")
+    atomic_write(settings_path(store), json.dumps({"agents": list(dict.fromkeys(agents)), "auto_capture": bool(auto_capture),
+                                                  "opencode_cli": bool(opencode_cli)}, indent=2) + "\n")
+
+
+def detected_agents():
+    return [row["id"] for row in discover() if row["detected"]]

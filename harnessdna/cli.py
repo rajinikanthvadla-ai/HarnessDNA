@@ -16,6 +16,7 @@ from .handoff import handoff
 from .mcp import serve
 from .sync import capture, plan, apply
 from .sessions import SessionStore, PARSERS
+from . import activation
 
 
 def parser():
@@ -56,6 +57,14 @@ def parser():
     config.add_argument("--apply", action="store_true")
     sub.add_parser("mcp")
     sub.add_parser("desktop")
+    activate = sub.add_parser("activate", help="Connect agents once for every project")
+    activate.add_argument("--agents", nargs="+", choices=list(AGENTS))
+    activate.add_argument("--apply", action="store_true", help="Write selected user-level MCP registrations")
+    activate.add_argument("--capture", action="store_true", help="Consent to index selected local conversation archives now and on future desktop launches")
+    activate.add_argument("--opencode-cli", action="store_true", help="Also consent to local OpenCode CLI export")
+    activate.add_argument("--opencode-version", type=int, choices=[1,2], default=2)
+    gmcp = sub.add_parser("global-mcp", help="User-scoped MCP connection")
+    gmcp.add_argument("--agent", required=True, choices=list(AGENTS))
     sessions = sub.add_parser("sessions", help="Universal session library (no project registration required)")
     cmds = sessions.add_subparsers(dest="session_action", required=True)
     for name in ("scan", "watch"):
@@ -150,6 +159,25 @@ def main(argv=None):
         return 0
     try:
         store = Store()
+        if args.action == "global-mcp":
+            serve(store, None, agent=args.agent)
+            return 0
+        if args.action == "activate":
+            agents = args.agents or activation.detected_agents()
+            if not agents:
+                raise SafetyError("No agents detected; choose --agents claude codex cursor opencode explicitly.")
+            rows = activation.prepare(agents, opencode_version=args.opencode_version)
+            display(activation.apply(rows) if args.apply else activation.public(rows))
+            if args.apply:
+                activation.save_settings(store, agents, args.capture, args.opencode_cli)
+                if args.capture:
+                    hub = SessionStore(store)
+                    display(hub.scan(agents))
+                    if args.opencode_cli and "opencode" in agents:
+                        display({"opencode_cli": hub.refresh_opencode()})
+            else:
+                print("Preview only. Add --apply to connect; add --capture to authorize indexing.", file=sys.stderr)
+            return 0
         if args.action == "sessions":
             return session_command(args, store)
         project, root = store.project(args.project)

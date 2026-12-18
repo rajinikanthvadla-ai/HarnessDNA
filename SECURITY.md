@@ -58,3 +58,24 @@ to agent configurations.
   SQLite/WAL pages, original transcript files, already copied content or text
   exported by the destination agent. File deletion outside HarnessDNA does not
   automatically remove the index. Stop polling when deleting or moving stores.
+
+## One-time activation and handoff passports (v0.3)
+
+Activation previews and adds a separately named user-level MCP registration
+to selected agent configuration files. It refuses conflicts, malformed
+configs, links and unsupported JSONC; it never displays or stores copies of
+other MCP credentials in the HarnessDNA database. JSON files may be reformatted.
+Close the agents before activation to avoid competing configuration writers.
+
+Global MCP cannot enumerate the library or retrieve project notes. It can read
+explicit global notes and fetch a selected attachment using a random,
+agent-targeted bearer ID. A target agent label is not authenticated identity,
+and a leaked attachment ID may grant its recipient access. Do not publish
+retrieval prompts or share the ID with unauthorized parties. The user chooses
+the intended target workspace; the global MCP process cannot prove which
+workspace the client actually opened.
+
+The handoff passport records a SHA-256 context digest and Git HEAD/status
+fingerprint for the selected target folder. This detects certain changes, not
+all file edits; it is not a cryptographic signature or full workspace snapshot.
+No repository diff or file contents are captured by the checkpoint.

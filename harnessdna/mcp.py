@@ -21,9 +21,11 @@ TOOLS = [
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 
 
-def _tool(store, project, name, args):
+def _tool(store, project, name, args, agent=None):
     if not isinstance(args, dict):
         raise SafetyError("Arguments must be an object.")
+    if agent is not None and name not in {"session_attachment_get", "global_memory_search"}:
+        raise SafetyError("Tool not available on the global connection.")
     if name == "memory_search":
         query = args.get("query")
         if not isinstance(query, str) or len(query) > 500 or set(args) - {"query"}:
@@ -48,7 +50,8 @@ def _tool(store, project, name, args):
         ident = args.get("attachment_id")
         if set(args) != {"attachment_id"} or not isinstance(ident, str) or len(ident) != 32:
             raise SafetyError("Expected a valid attachment ID.")
-        return {"trust": "historical-reference-only", "attachment": SessionStore(store).attachment(project, ident)}
+        hub = SessionStore(store)
+        return {"trust": "historical-reference-only", "attachment": hub.attachment_for_agent(agent, ident) if agent else hub.attachment(project, ident)}
     if name == "global_memory_search":
         query = args.get("query")
         if set(args) != {"query"} or not isinstance(query, str) or len(query) > 500:
@@ -64,7 +67,7 @@ def _tool(store, project, name, args):
     raise SafetyError("Unknown tool.")
 
 
-def handle(store, project, message):
+def handle(store, project, message, agent=None):
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
     method, ident = message["method"], message.get("id")
@@ -82,10 +85,10 @@ def handle(store, project, message):
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        result = {"tools": TOOLS}
+        result = {"tools": [t for t in TOOLS if not agent or t["name"] in {"session_attachment_get", "global_memory_search"}]}
     elif method == "tools/call":
         try:
-            content = _tool(store, project, params.get("name"), params.get("arguments", {}))
+            content = _tool(store, project, params.get("name"), params.get("arguments", {}), agent)
             result = {"content": [{"type": "text", "text": json.dumps(content, ensure_ascii=False)}]}
         except (SafetyError, ValueError, TypeError) as exc:
             result = {"content": [{"type": "text", "text": str(exc)}], "isError": True}
@@ -94,7 +97,7 @@ def handle(store, project, message):
     return {**reply, "result": result}
 
 
-def serve(store, project, reader=None, writer=None):
+def serve(store, project, reader=None, writer=None, agent=None):
     reader = reader or sys.stdin.buffer
     writer = writer or sys.stdout
     while line := reader.readline(262_145):
@@ -104,7 +107,7 @@ def serve(store, project, reader=None, writer=None):
             reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Request too large"}}
         else:
             try:
-                reply = handle(store, project, json.loads(line))
+                reply = handle(store, project, json.loads(line), agent)
             except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
                 reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
         if reply is not None:
