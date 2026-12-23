@@ -23,6 +23,7 @@ import time
 from .core import NO_WINDOW, SafetyError, Store, now, project_path, redact
 from .adapters import AGENTS
 from .passport import checkpoint, compare
+from .verify import Edits, commits_since, file_state
 
 MAX_FILE = 32 * 1024 * 1024
 # JSONL archives are streamed; screenshots and tool output make them large.
@@ -32,9 +33,10 @@ MAX_TEXT = 32_000
 MAX_MESSAGES = 10_000
 MAX_ATTACHMENT = 48_000
 MAX_CONTINUE = 16_000
+MAX_CHECKED = 25
 MAX_FILES = 20_000
 # Bump when parsing or redaction changes so unchanged archives are re-indexed.
-PARSER_VERSION = 2
+PARSER_VERSION = 3
 PROMPT_START = "Call the HarnessDNA session_attachment_get tool"
 
 _REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
@@ -56,6 +58,7 @@ class Session:
     directory: str
     title: str
     messages: tuple[Message, ...]
+    files: tuple = ()  # (path, action, start, end) from verify.Edits
 
     @property
     def id(self):
@@ -132,7 +135,7 @@ def _message(role, body, timestamp=""):
 
 def parse_claude(path):
     native, directory, seen = "", "", set()
-    messages = []
+    messages, edits = [], Edits()
     for row in _records(path):
         if row.get("isSidechain") or row.get("isMeta"):
             continue
@@ -145,6 +148,8 @@ def parse_claude(path):
         if message.get("role", role) != role:
             continue
         content = message.get("content")
+        edits.directory = directory
+        edits.claude(row, content)
         # Tool-result payloads are not user chat messages.
         if isinstance(content, list) and any(isinstance(x, dict) and x.get("type") == "tool_result" for x in content):
             continue
@@ -158,12 +163,12 @@ def parse_claude(path):
             messages.append(item)
     if not native or not messages:
         return None
-    return Session("claude", native, _directory(directory), _title(messages), tuple(messages[-MAX_MESSAGES:]))
+    return Session("claude", native, _directory(directory), _title(messages), tuple(messages[-MAX_MESSAGES:]), edits.result())
 
 
 def parse_codex(path):
     native, directory = "", ""
-    events, responses = [], []
+    events, responses, edits = [], [], Edits()
     for row in _records(path):
         payload = _dict(row.get("payload"))
         kind = row.get("type")
@@ -172,6 +177,8 @@ def parse_codex(path):
             native = native or _str(metadata.get("id") or metadata.get("session_id"), 256)
             directory = directory or _str(metadata.get("cwd"), 4096)
         elif kind == "event_msg":
+            edits.directory = directory
+            edits.codex(payload, row.get("timestamp"))
             role = {"user_message": "user", "agent_message": "assistant"}.get(payload.get("type"))
             if role:
                 item = _message(role, _text(payload.get("message")), row.get("timestamp"))
@@ -195,7 +202,7 @@ def parse_codex(path):
         messages = responses
     if not native or not messages:
         return None
-    return Session("codex", native, _directory(directory), _title(messages), tuple(messages[-MAX_MESSAGES:]))
+    return Session("codex", native, _directory(directory), _title(messages), tuple(messages[-MAX_MESSAGES:]), edits.result())
 
 
 def parse_opencode(path):
@@ -209,13 +216,16 @@ def parse_opencode(path):
 def parse_opencode_document(data):
     doc = _dict(data)
     info = _dict(doc.get("info") or doc.get("session"))
-    messages = []
+    messages, edits = [], Edits(_str(info.get("directory"), 4096))
     entries = doc.get("messages")
     if not isinstance(entries, list):
         raise SafetyError("Unknown OpenCode export format.")
     for entry in entries:
         entry = _dict(entry)
         meta = _dict(entry.get("info")) or entry
+        parts = entry.get("parts")
+        for part in parts if isinstance(parts, list) else []:
+            edits.opencode(_dict(part))
         timestamp = _dict(meta.get("time")).get("created")
         if isinstance(timestamp, (int, float)):
             try:
@@ -229,14 +239,16 @@ def parse_opencode_document(data):
     if not native or not messages:
         return None
     return Session("opencode", native, _directory(info.get("directory")), _clean(info.get("title"))[:100] or _title(messages),
-                   tuple(messages[-MAX_MESSAGES:]))
+                   tuple(messages[-MAX_MESSAGES:]), edits.result())
 
 
 def parse_cursor_transcript(path, directory=""):
     """Cursor agent transcripts: one {role, message} record per line, no timestamps."""
-    messages = []
+    messages, edits = [], Edits(directory)
     for row in _records(path):
-        body = _text(_dict(row.get("message")).get("content"))
+        content = _dict(row.get("message")).get("content")
+        edits.cursor(content)
+        body = _text(content)
         if row.get("role") == "user":
             body = "\n\n".join(_CURSOR_QUERY.findall(body)) or body
         item = _message(row.get("role"), body)
@@ -244,7 +256,7 @@ def parse_cursor_transcript(path, directory=""):
             messages.append(item)
     if not messages:
         return None
-    return Session("cursor", path.stem, _directory(directory), _title(messages), tuple(messages[-MAX_MESSAGES:]))
+    return Session("cursor", path.stem, _directory(directory), _title(messages), tuple(messages[-MAX_MESSAGES:]), edits.result())
 
 
 def parse_cursor(path, directory=""):
@@ -343,6 +355,12 @@ class SessionStore:
                     id TEXT PRIMARY KEY REFERENCES session_attachments(id) ON DELETE CASCADE,
                     context_sha256 TEXT NOT NULL, git_checkpoint TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS session_files (
+                    session_id TEXT NOT NULL REFERENCES universal_sessions(id) ON DELETE CASCADE,
+                    path TEXT NOT NULL, action TEXT NOT NULL, started REAL, ended REAL,
+                    PRIMARY KEY(session_id, path)
+                );
+                CREATE INDEX IF NOT EXISTS session_files_path ON session_files(path);
                 CREATE TABLE IF NOT EXISTS auto_reads (
                     id INTEGER PRIMARY KEY, agent TEXT NOT NULL, workspace TEXT NOT NULL,
                     session_ids TEXT NOT NULL, created TEXT NOT NULL
@@ -425,6 +443,9 @@ class SessionStore:
             db.execute("DELETE FROM session_messages WHERE session_id=?", (session.id,))
             db.executemany("INSERT INTO session_messages VALUES(?,?,?,?,?)",
                            [(session.id, index, m.role, m.text, m.timestamp) for index, m in enumerate(session.messages)])
+            db.execute("DELETE FROM session_files WHERE session_id=?", (session.id,))
+            db.executemany("INSERT OR REPLACE INTO session_files VALUES(?,?,?,?,?)",
+                           [(session.id, os.path.normcase(path), action, start, end) for path, action, start, end in session.files])
             db.execute("INSERT OR REPLACE INTO session_sources VALUES(?,?,?)", (source, signature, session.id))
         return session.id, True
 
@@ -693,11 +714,31 @@ class SessionStore:
                     parts.append(entry)
                     used += len(entry) + 2
                 left -= used
-                result.append({"agent": row["agent"], "title": row["title"], "last_active": row["updated"],
+                files, omitted = self._check_files(db, row["id"])
+                result.append({"files_checked_now": files, "files_not_listed": omitted, "agent": row["agent"], "title": row["title"], "last_active": row["updated"],
                                "messages_included": len(parts), "messages_total": row["total"], "text": "\n\n".join(reversed(parts))})
             db.execute("INSERT INTO auto_reads(agent,workspace,session_ids,created) VALUES(?,?,?,?)",
                        (agent, str(root), json.dumps([row["id"] for row in rows]), now()))
-        return {"workspace": str(root), "conversations": result}
+        current = {"workspace": str(root), "conversations": result}
+        if result:
+            current["checked_at"] = now()
+            # Capture time of the newest chat: later commits may already have done the work.
+            current["commits_since_newest_chat"] = commits_since(root, result[0]["last_active"])
+        return current
+
+    @staticmethod
+    def _check_files(db, ident):
+        rows = db.execute("SELECT path,action,started,ended FROM session_files WHERE session_id=? ORDER BY ended DESC", (ident,)).fetchall()
+        checked = []
+        for row in rows[:MAX_CHECKED]:
+            later = db.execute("""SELECT s.agent,f.ended FROM session_files f JOIN universal_sessions s ON s.id=f.session_id
+                                  WHERE f.path=? AND f.session_id<>? AND f.ended>? ORDER BY f.ended DESC LIMIT 1""",
+                               (row["path"], ident, row["ended"])).fetchone() if row["ended"] is not None else None
+            state, why = file_state(row["path"], row["action"], row["started"], row["ended"], tuple(later) if later else None)
+            checked.append({"path": _clean(row["path"]), "state": state, "why": why})
+        # Put what needs attention first.
+        checked.sort(key=lambda item: ("changed", "missing", "unknown", "same").index(item["state"]))
+        return checked, len(rows) - len(checked)
 
     def auto_reads(self):
         with self.store.connect() as db:
