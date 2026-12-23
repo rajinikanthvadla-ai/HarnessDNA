@@ -211,6 +211,22 @@ class SessionTests(unittest.TestCase):
         self.assertIn("absolute path",self.call_continue("claude","."))
         self.assertIn("specific project",self.call_continue("cursor",Path.home()))
 
+    def test_automatic_mode_through_a_linked_folder(self):
+        self.automatic_setup()
+        link = self.base/"link"
+        try:
+            link.symlink_to(self.root,target_is_directory=True)
+        except OSError:
+            self.skipTest("Symlinks not available")
+        self.write_jsonl(self.base/"arch"/"linked.jsonl",[{"type":"session_meta","payload":{"id":"linked","cwd":str(link)}},
+            {"type":"event_msg","payload":{"type":"user_message","message":"Saved through the link"}}])
+        activation.save_settings(self.store,["claude","codex"],True,False,True)
+        for workspace in (link,self.root):
+            text = json.dumps(self.call_continue("claude",workspace))
+            self.assertIn("Saved through the link",text)
+            self.assertIn("15 minute expiry",text)
+            self.assertNotIn("PRIVATE",text)
+
     def test_automatic_mode_leaves_out_the_asking_chat(self):
         self.automatic_setup()
         stamp = datetime.now(timezone.utc).isoformat()

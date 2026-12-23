@@ -649,12 +649,24 @@ class SessionStore:
         if agent != "cursor" and started is not None and (started / ".git").exists() and started != root:
             raise SafetyError("Automatic mode only reads the project this agent is open in.")
         base = os.path.normcase(str(root))
+        # Agents record the folder as it was opened, which may be a link or a
+        # Windows short name of the same place (/var and /private/var on macOS).
+        opened = Path(workspace)
+        slugs = {_slug(str(path)) for path in (root, opened, *opened.parents)
+                 if os.path.normcase(os.path.realpath(path)) == base}
+        checked = {}
 
         def belongs(directory):
-            if label := re.fullmatch(r"\(cursor: (.+)\)", directory):
-                return _slug(label[1]) == _slug(str(root))
-            value = os.path.normcase(directory.rstrip("\\/"))
-            return value == base or value.startswith(base + os.sep)
+            if directory not in checked:
+                label = re.fullmatch(r"\(cursor: (.+)\)", directory)
+                if label:
+                    checked[directory] = _slug(label[1]) in slugs
+                else:
+                    # Compare network paths as text; never contact a host named by a transcript.
+                    network = directory.startswith(("\\\\", "//"))
+                    value = os.path.normcase(directory if network or not os.path.isabs(directory) else os.path.realpath(directory))
+                    checked[directory] = value == base or value.startswith(base + os.sep)
+            return checked[directory]
 
         with self.store.connect() as db:
             rows = [dict(row) for row in db.execute(
