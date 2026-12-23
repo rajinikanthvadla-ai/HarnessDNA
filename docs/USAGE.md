@@ -94,6 +94,10 @@ python -m harnessdna activate --agents claude codex cursor opencode
 python -m harnessdna activate --agents claude codex cursor opencode --apply --capture
 ```
 
+Use `--auto` instead of `--capture` to also let agents fetch earlier chats of the
+project they are open in, and add `--opencode-cli` to include OpenCode. Review
+what was fetched with `python -m harnessdna sessions reads`.
+
 The first command previews; the second connects the selected agents and
 explicitly consents to local archive capture while the desktop app is open.
 Use only the agents you have installed. Close and restart them around activation.

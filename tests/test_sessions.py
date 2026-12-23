@@ -1,4 +1,5 @@
 """Synthetic provider-shaped transcript fixtures; no private user conversations."""
+from datetime import datetime, timezone
 import json
 import re
 import subprocess
@@ -9,7 +10,8 @@ import unittest
 from unittest.mock import patch
 
 from harnessdna.core import Store, SafetyError
-from harnessdna.sessions import SessionStore, MAX_ATTACHMENT, MAX_LINE
+from harnessdna import activation
+from harnessdna.sessions import SessionStore, MAX_ATTACHMENT, MAX_CONTINUE, MAX_LINE
 from harnessdna.mcp import handle
 
 
@@ -159,6 +161,73 @@ class SessionTests(unittest.TestCase):
         known = self.hub.list(agent="codex")[0]["directory"]
         self.assertEqual({known,"(cursor: c-Unknown-place)"},set(rows))
         self.assertEqual("Add login",rows[known]["title"])
+
+    def call_continue(self, agent, workspace, cwd=None, **extra):
+        request={"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"continue_previous_work","arguments":{"workspace":str(workspace),**extra}}}
+        with patch("harnessdna.mcp.Path.cwd",return_value=cwd or self.base), patch.object(SessionStore,"roots",return_value=self.sources):
+            result = handle(self.store,None,request,agent=agent)["result"]
+        text = result["content"][0]["text"]
+        return text if result.get("isError") else json.loads(text)
+
+    def automatic_setup(self):
+        """One chat per agent in self.root and a private one in self.other."""
+        for root in (self.root,self.other):
+            (root/".git").mkdir()
+        def codex(name, root, text):
+            self.write_jsonl(self.base/"arch"/f"{name}.jsonl",[{"type":"session_meta","payload":{"id":name,"cwd":str(root)}},
+                {"type":"event_msg","timestamp":"2026-01-01T10:00:00Z","payload":{"type":"user_message","message":text}}])
+        (self.base/"arch").mkdir()
+        codex("mine",self.root,"Use JWT with 15 minute expiry")
+        codex("sub",self.root/"api","Subfolder decision")
+        codex("private",self.other,"PRIVATE OTHER PROJECT")
+        folder = self.base/"cur"/re.sub(r"[^A-Za-z0-9]+","-",str(self.root)).strip("-")/"agent-transcripts"/"one"
+        folder.mkdir(parents=True)
+        self.write_jsonl(folder/"one.jsonl",[{"role":"user","message":{"content":[{"type":"text","text":"Cursor chose Redis"}]}}])
+        self.sources = [("codex",self.base/"arch","*.jsonl"),("cursor",self.base/"cur","*.jsonl")]
+
+    def test_automatic_mode_finds_project_chats_without_an_attachment(self):
+        self.automatic_setup()
+        self.assertIn("Automatic mode is off",self.call_continue("claude",self.root))
+        listing = {"jsonrpc":"2.0","id":1,"method":"tools/list"}
+        names = lambda: [t["name"] for t in handle(self.store,None,listing,agent="claude")["result"]["tools"]]
+        self.assertNotIn("continue_previous_work",names())
+        activation.save_settings(self.store,["claude","codex","cursor"],True,False,True)
+        self.assertIn("continue_previous_work",names())
+        start = {"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
+        self.assertIn("continue_previous_work",handle(self.store,None,start,agent="claude")["result"]["instructions"])
+        self.assertNotIn("instructions",handle(self.store,None,start,agent="opencode")["result"])
+        text = json.dumps(self.call_continue("claude",self.root))
+        for expected in ("15 minute expiry","Subfolder decision","Cursor chose Redis"):
+            self.assertIn(expected,text)
+        self.assertNotIn("PRIVATE",text)
+        self.assertEqual(1,len(self.call_continue("claude",self.root,query="15 minute")["conversations"]))
+        self.assertEqual("claude",self.hub.auto_reads()[0]["agent"])
+
+    def test_automatic_mode_stays_in_the_open_project(self):
+        self.automatic_setup()
+        activation.save_settings(self.store,["claude","cursor"],True,False,True)
+        self.assertIn("only reads the project",self.call_continue("claude",self.other,cwd=self.root))
+        self.assertIn("not found",self.call_continue("claude",self.base/"missing"))
+        self.assertIn("absolute path",self.call_continue("claude","."))
+        self.assertIn("specific project",self.call_continue("cursor",Path.home()))
+
+    def test_automatic_mode_leaves_out_the_asking_chat(self):
+        self.automatic_setup()
+        stamp = datetime.now(timezone.utc).isoformat()
+        self.write_jsonl(self.base/"arch"/"live.jsonl",[{"type":"session_meta","payload":{"id":"live","cwd":str(self.root)}},
+            {"type":"event_msg","timestamp":stamp,"payload":{"type":"user_message","message":"continue my work"}}])
+        activation.save_settings(self.store,["claude","codex"],True,False,True)
+        self.assertNotIn("continue my work",json.dumps(self.call_continue("codex",self.root)))
+        self.assertIn("continue my work",json.dumps(self.call_continue("claude",self.root)))
+
+    def test_automatic_mode_bounded(self):
+        self.automatic_setup()
+        self.write_jsonl(self.base/"arch"/"big.jsonl",[{"type":"session_meta","payload":{"id":"big","cwd":str(self.root)}}]+
+            [{"type":"event_msg","timestamp":"2026-02-01T10:00:00Z","payload":{"type":"user_message","message":"x"*30000}}]*3)
+        activation.save_settings(self.store,["claude","codex","cursor"],True,False,True)
+        rows = self.call_continue("claude",self.root)["conversations"]
+        self.assertGreater(len(rows),1)
+        self.assertLessEqual(sum(len(r["text"]) for r in rows),MAX_CONTINUE)
 
     def test_library_sorted_by_conversation_time(self):
         for name, stamp in (("new","2026-03-01T10:00:00Z"),("old","2026-01-01T10:00:00Z")):

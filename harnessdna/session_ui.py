@@ -22,6 +22,7 @@ class SessionWorkspace:
         self.capture_agents = prefs["agents"] or list(AGENTS)
         self.watch = tk.BooleanVar(value=prefs["auto_capture"])
         self.opencode_cli = tk.BooleanVar(value=prefs["opencode_cli"])
+        self.automatic = tk.BooleanVar(value=prefs["auto_context"])
         self.query = tk.StringVar()
         self.agent = tk.StringVar(value="all")
         self.target = tk.StringVar(value="claude")
@@ -30,6 +31,8 @@ class SessionWorkspace:
         heading = ttk.Frame(panel)
         heading.pack(fill="x")
         ttk.Label(heading, text="Universal sessions", font=("TkDefaultFont", 17, "bold")).pack(side="left")
+        ttk.Checkbutton(heading, text="Automatic mode: agents find earlier chats of the open project", variable=self.automatic,
+                        command=self.toggle_automatic).pack(side="left", padx=20)
         self.count = ttk.Label(heading, text="")
         self.count.pack(side="right")
         filters = ttk.Frame(panel)
@@ -98,7 +101,7 @@ class SessionWorkspace:
         dialog.title("Activate HarnessDNA")
         dialog.transient(self.app.window)
         dialog.grab_set()
-        dialog.geometry("560x480")
+        dialog.geometry("560x510")
         panel = ttk.Frame(dialog, padding=18)
         panel.pack(fill="both", expand=True)
         ttk.Label(panel, text="Connect once. Use every project.", font=("TkDefaultFont", 16, "bold")).pack(anchor="w")
@@ -107,9 +110,12 @@ class SessionWorkspace:
         selected = {name: tk.BooleanVar(value=name in found) for name in AGENTS}
         for name, info in AGENTS.items():
             ttk.Checkbutton(panel, text=info["label"] + ("  ·  detected" if name in found else "  ·  not detected"), variable=selected[name]).pack(anchor="w", pady=3)
+        # Pre-selected, and spelled out in the confirmation before anything is read.
+        automatic = tk.BooleanVar(value=True)
+        ttk.Checkbutton(panel, text="Automatic mode: just type “continue my previous work” in any agent", variable=automatic).pack(anchor="w", pady=(14, 0))
         capture = tk.BooleanVar(value=False)
-        ttk.Checkbutton(panel, text="Allow local chat capture and auto-sync while app is open", variable=capture).pack(anchor="w", pady=(14, 0))
-        cli = tk.BooleanVar(value=self.opencode_cli.get())
+        ttk.Checkbutton(panel, text="Capture chats while this app is open (included in automatic mode)", variable=capture).pack(anchor="w")
+        cli = tk.BooleanVar(value=self.opencode_cli.get() or "opencode" in found)
         ttk.Checkbutton(panel, text="Also run the OpenCode CLI to export its sessions (its plugins may load)", variable=cli).pack(anchor="w")
         ttk.Label(panel, text="Private conversations stay in an unencrypted local index. Choose only workspaces you are authorized to capture.", wraplength=490).pack(anchor="w", pady=5)
         def connect():
@@ -120,18 +126,25 @@ class SessionWorkspace:
             try:
                 plan = activation.prepare(agents)
                 details = "\n".join(f"{r['agent']}: {r['status']} ({r['path']})" for r in activation.public(plan))
-                if not messagebox.askyesno("Review activation", details + "\n\nAdd HarnessDNA's global MCP entry to the ready configurations?", parent=dialog):
+                consent = ""
+                if automatic.get():
+                    consent = "\n\nAutomatic mode also reads the selected agents' chat history on this PC, and lets each of them fetch recent chats of the project it is open in. What an agent fetches goes to its AI provider."
+                if cli.get() and "opencode" in agents:
+                    consent += "\n\nOpenCode chats are exported by running the OpenCode CLI, which may load its plugins."
+                if not messagebox.askyesno("Review activation", details + consent + "\n\nAdd HarnessDNA's global MCP entry to the ready configurations?", parent=dialog):
                     return
                 results = activation.apply(plan)
                 self.capture_agents = agents
-                self.watch.set(capture.get())
+                self.automatic.set(automatic.get())
+                self.watch.set(capture.get() or automatic.get())
                 self.opencode_cli.set(cli.get())
-                activation.save_settings(self.app.store, agents, capture.get(), self.opencode_cli.get())
+                self.save_preferences()
                 report = "\n".join(f"{r['agent']}: {r['status']} {r['detail']}" for r in results)
                 dialog.destroy()
-                self.scan_status.configure(text="Activation saved. Restart connected agents. Select a chat and create an attachment.")
+                self.scan_status.configure(text="Activation saved. Restart the agents, open your project and type: continue my previous work" if automatic.get()
+                                           else "Activation saved. Restart connected agents. Select a chat and create an attachment.")
                 messagebox.showinfo("Activation results", report + "\n\nRestart agents; confirm harnessdna_global appears in their MCP tools.", parent=self.app.window)
-                if capture.get():
+                if self.watch.get():
                     self.start_scan()
             except Exception as exc:
                 messagebox.showerror("Activation", str(exc), parent=dialog)
@@ -182,18 +195,30 @@ class SessionWorkspace:
         if messagebox.askyesno("Capture conversations", "Read the selected agents’ local chat archives and export inbox? Chats may contain sensitive material. The local index is not encrypted."):
             self.start_scan()
 
+    def save_preferences(self):
+        activation.save_settings(self.app.store, self.capture_agents, self.watch.get(), self.opencode_cli.get(), self.automatic.get())
+
+    def toggle_automatic(self):
+        if self.automatic.get():
+            if messagebox.askyesno("Automatic mode", "Read the connected agents' chat history on this PC, and let each agent fetch recent chats of the project it is open in? What an agent fetches goes to its AI provider."):
+                self.watch.set(True)
+                self.start_scan()
+            else:
+                self.automatic.set(False)
+        self.save_preferences()
+
     def toggle_watch(self):
         if self.watch.get():
             if not messagebox.askyesno("Automatic capture", "Continuously index supported session archives while this app is open? You can disable this any time."):
                 self.watch.set(False)
             else:
                 self.start_scan()
-        activation.save_settings(self.app.store, self.capture_agents, self.watch.get(), self.opencode_cli.get())
+        self.save_preferences()
 
     def toggle_opencode(self):
         if self.opencode_cli.get() and not messagebox.askyesno("OpenCode CLI", "Allow HarnessDNA to run local OpenCode session list/export commands? Your OpenCode user plugins may load. Only enable if you trust the installed CLI and its configuration."):
             self.opencode_cli.set(False)
-        activation.save_settings(self.app.store, self.capture_agents, self.watch.get(), self.opencode_cli.get())
+        self.save_preferences()
 
     def start_scan(self):
         if self.busy:

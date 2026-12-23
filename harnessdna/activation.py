@@ -272,6 +272,9 @@ def diagnose(agents, paths=None, timeout=20):
     return results
 
 
+DEFAULTS = {"agents": [], "auto_capture": False, "opencode_cli": False, "auto_context": False}
+
+
 def settings_path(store):
     return store.directory / "activation.json"
 
@@ -280,21 +283,22 @@ def load_settings(store):
     try:
         doc = json.loads(settings_path(store).read_text(encoding="utf-8"))
         if not isinstance(doc, dict):
-            return {"agents": [], "auto_capture": False}
+            return dict(DEFAULTS, agents=[])
         agents = doc.get("agents", [])
         if not isinstance(agents, list):
             agents = []
         return {"agents": [a for a in agents if isinstance(a, str) and a in AGENTS],
-                "auto_capture": doc.get("auto_capture") is True, "opencode_cli": doc.get("opencode_cli") is True}
+                "auto_capture": doc.get("auto_capture") is True, "opencode_cli": doc.get("opencode_cli") is True,
+                "auto_context": doc.get("auto_context") is True}
     except (OSError, ValueError):
-        return {"agents": [], "auto_capture": False, "opencode_cli": False}
+        return dict(DEFAULTS, agents=[])
 
 
-def save_settings(store, agents, auto_capture, opencode_cli=False):
+def save_settings(store, agents, auto_capture, opencode_cli=False, auto_context=False):
     if any(a not in AGENTS for a in agents):
         raise SafetyError("Invalid activation agent selection.")
     atomic_write(settings_path(store), json.dumps({"agents": list(dict.fromkeys(agents)), "auto_capture": bool(auto_capture),
-                                                  "opencode_cli": bool(opencode_cli)}, indent=2) + "\n")
+                                                  "opencode_cli": bool(opencode_cli), "auto_context": bool(auto_context)}, indent=2) + "\n")
 
 
 def detected_agents():

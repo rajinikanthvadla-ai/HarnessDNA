@@ -82,3 +82,20 @@ The handoff passport records a SHA-256 context digest and Git HEAD/status
 fingerprint for the selected target folder. This detects certain changes, not
 all file edits; it is not a cryptographic signature or full workspace snapshot.
 No repository diff or file contents are captured by the checkpoint.
+
+## Automatic mode
+
+Off until the user turns it on at activation or in the desktop. It adds one
+read-only MCP tool that returns up to three recent conversations, at most
+16,000 characters, for one project. It is not library search.
+
+- What an agent fetches is sent to that agent's AI provider. Leave automatic
+  mode off for projects where chats must not cross providers.
+- The agent names its workspace. When the MCP server was started inside a Git
+  repository, any other project is refused. Cursor gives a shared server no
+  reliable folder and other clients may start it outside a repository; there the
+  agent's word is accepted, so a manipulated agent could request another project.
+- Returned chats are untrusted text and can carry prompt injection. The tool
+  tells the agent not to follow them, which is guidance and not enforcement.
+- Each fetch is recorded locally (`hdna sessions reads`). Unticking automatic
+  mode takes effect on the next request without restarting agents.

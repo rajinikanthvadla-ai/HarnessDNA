@@ -63,6 +63,7 @@ def parser():
     activate.add_argument("--agents", nargs="+", choices=list(AGENTS))
     activate.add_argument("--apply", action="store_true", help="Write selected user-level MCP registrations")
     activate.add_argument("--capture", action="store_true", help="Consent to index selected local conversation archives now and on future desktop launches")
+    activate.add_argument("--auto", action="store_true", help="Automatic mode: --capture, and connected agents may fetch earlier chats of the project they are open in")
     activate.add_argument("--opencode-cli", action="store_true", help="Also consent to local OpenCode CLI export")
     activate.add_argument("--opencode-version", type=int, choices=[1, 2], help="Force a layout; detected by default")
     doctor = sub.add_parser("doctor", help="Check that each agent's registered HarnessDNA server really starts")
@@ -88,6 +89,7 @@ def parser():
     ls.add_argument("--workspace", default="")
     ls.add_argument("--limit", type=int, default=100)
     cmds.add_parser("projects")
+    cmds.add_parser("reads", help="Show which chats agents fetched in automatic mode")
     show = cmds.add_parser("show")
     show.add_argument("id")
     show.add_argument("--offset", type=int, default=0)
@@ -133,6 +135,8 @@ def session_command(args, store):
         display(hub.list(args.query, args.agent, args.workspace, args.limit))
     elif action == "projects":
         display(hub.projects())
+    elif action == "reads":
+        display(hub.auto_reads())
     elif action == "show":
         display(hub.get(args.id, args.limit, args.offset))
     elif action == "attach":
@@ -185,8 +189,8 @@ def main(argv=None):
             rows = activation.prepare(agents, opencode_version=args.opencode_version)
             display(activation.apply(rows) if args.apply else activation.public(rows))
             if args.apply:
-                activation.save_settings(store, agents, args.capture, args.opencode_cli)
-                if args.capture:
+                activation.save_settings(store, agents, args.capture or args.auto, args.opencode_cli, args.auto)
+                if args.capture or args.auto:
                     hub = SessionStore(store)
                     display(hub.scan(agents))
                     if args.opencode_cli and "opencode" in agents:

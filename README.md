@@ -29,16 +29,22 @@ python -m harnessdna desktop
 On Windows you can double-click `start-windows.cmd`; on macOS run
 `bash start-mac.command` (or use `python3` instead of `python`).
 
-In **All sessions**, select **Activate HarnessDNA**, choose your installed
-agents, approve the configuration preview and optional local history capture,
-then restart those agents. HarnessDNA registers its own user-level MCP
-entry, so you do not configure every project separately.
+Close your agents, select **Activate HarnessDNA**, keep **Automatic mode**
+ticked, review the confirmation, then restart the agents. This is done once,
+not per project.
 
-**3. Continue work.** Search a previous conversation, select one or more
-sessions, select a target agent and project, and create an attachment.
-Copy the generated retrieval prompt into the new session. The target agent
-can fetch the approved context through HarnessDNA MCP. If registration is
-blocked by an incompatible config, copy the context directly instead.
+**3. Continue work.** Open the same project in any connected agent and type:
+
+```text
+continue my previous work
+```
+
+The agent fetches the recent chats of that project from your other agents by
+itself. The HarnessDNA window does not need to be open. Mention a topic
+("continue the login work") to narrow it down.
+
+To pick exact conversations yourself, or to bring one from another project,
+select them in **All sessions**, create an attachment and paste its prompt.
 
 **Check it.** Select **Test connections**, or run the command below. It starts
 each registered server the way the agent does and reports `working`, `failed`
@@ -64,8 +70,10 @@ flowchart LR
 - **Handoff passport:** selected context, source session references, context
   integrity hash and a target Git HEAD/status checkpoint. The retrieval tool
   reports when that checkpoint changes.
-- **Explicit sharing:** only selected attachments and intentionally shared
-  global notes are exposed to global MCP.
+- **Automatic mode (opt-in):** an agent can fetch recent chats of the project it
+  is open in. Every fetch is listed by `hdna sessions reads`; untick it to stop.
+- **Explicit sharing:** with automatic mode off, only selected attachments and
+  intentionally shared global notes are exposed to global MCP.
 
 | Agent | Capture |
 | --- | --- |

@@ -18,8 +18,9 @@ import fnmatch
 import shutil
 import subprocess
 import tempfile
+import time
 
-from .core import NO_WINDOW, SafetyError, Store, now, redact
+from .core import NO_WINDOW, SafetyError, Store, now, project_path, redact
 from .adapters import AGENTS
 from .passport import checkpoint, compare
 
@@ -30,6 +31,7 @@ MAX_LINE = 2 * 1024 * 1024
 MAX_TEXT = 32_000
 MAX_MESSAGES = 10_000
 MAX_ATTACHMENT = 48_000
+MAX_CONTINUE = 16_000
 MAX_FILES = 20_000
 # Bump when parsing or redaction changes so unchanged archives are re-indexed.
 PARSER_VERSION = 2
@@ -292,6 +294,18 @@ def _activity(session, modified=None):
     return now()
 
 
+def repository(folder):
+    """Nearest folder holding .git, never the home directory; else the folder."""
+    folder = Path(folder).resolve()
+    home = Path.home().resolve()
+    for candidate in (folder, *folder.parents):
+        if candidate == home or candidate == Path(candidate.anchor):
+            break
+        if (candidate / ".git").exists():
+            return candidate
+    return folder
+
+
 def _slug(value):
     return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
 
@@ -328,6 +342,10 @@ class SessionStore:
                 CREATE TABLE IF NOT EXISTS attachment_passports (
                     id TEXT PRIMARY KEY REFERENCES session_attachments(id) ON DELETE CASCADE,
                     context_sha256 TEXT NOT NULL, git_checkpoint TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS auto_reads (
+                    id INTEGER PRIMARY KEY, agent TEXT NOT NULL, workspace TEXT NOT NULL,
+                    session_ids TEXT NOT NULL, created TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS global_notes (
                     id INTEGER PRIMARY KEY, body TEXT NOT NULL, created TEXT NOT NULL
@@ -410,12 +428,17 @@ class SessionStore:
             db.execute("INSERT OR REPLACE INTO session_sources VALUES(?,?,?)", (source, signature, session.id))
         return session.id, True
 
-    def scan(self, agents=None, roots=None):
-        """Index known local archives. Caller must explicitly consent to capture."""
+    def scan(self, agents=None, roots=None, seconds=None):
+        """Index known local archives. Caller must explicitly consent to capture.
+
+        With a time budget the newest files are indexed first.
+        """
         agents = set(PARSERS) if agents is None else set(agents)
         if not agents <= set(PARSERS):
             raise SafetyError("Unknown agent filter.")
         report = {"scanned": 0, "updated": 0, "errors": [], "limited": False}
+        deadline = None if seconds is None else time.monotonic() + seconds
+        found = []
         for agent, directory, pattern in self.roots() if roots is None else roots:
             directory = Path(directory)
             if agent not in agents or not directory.is_dir() or directory.is_symlink():
@@ -429,17 +452,23 @@ class SessionStore:
                         continue
                     if agent == "cursor" and name.endswith(".jsonl") and "agent-transcripts" not in Path(parent).parts:
                         continue
-                    if report["scanned"] >= MAX_FILES:
-                        report["limited"] = True
-                        return report
                     path = Path(parent) / name
-                    report["scanned"] += 1
                     try:
-                        _, changed = self.ingest(agent, path)
-                        report["updated"] += int(changed)
-                    except (SafetyError, OSError, ValueError, UnicodeError, RecursionError, TypeError) as exc:
-                        if len(report["errors"]) < 30:
-                            report["errors"].append({"agent": agent, "file": _clean(path.name), "error": type(exc).__name__})
+                        found.append((path.stat().st_mtime, agent, path))
+                    except OSError:
+                        continue
+        found.sort(key=lambda item: item[0], reverse=True)
+        for _, agent, path in found:
+            if report["scanned"] >= MAX_FILES or (deadline is not None and time.monotonic() > deadline):
+                report["limited"] = True
+                break
+            report["scanned"] += 1
+            try:
+                _, changed = self.ingest(agent, path)
+                report["updated"] += int(changed)
+            except (SafetyError, OSError, ValueError, UnicodeError, RecursionError, TypeError) as exc:
+                if len(report["errors"]) < 30:
+                    report["errors"].append({"agent": agent, "file": _clean(path.name), "error": type(exc).__name__})
         return report
 
     def refresh_opencode(self, limit=50):
@@ -602,6 +631,65 @@ class SessionStore:
         return {"id": ident, "project": str(root), "target_agent": target, "body": body,
                 "passport": {"context_sha256": sha, "git_checkpoint": baseline},
                 "prompt": f"{PROMPT_START} (harnessdna_global if connected) with attachment_id {ident}. Review the handoff passport and target workspace before continuing. If Git state changed, reconcile the changes first."}
+
+    def continue_work(self, agent, workspace, query="", server_cwd=None):
+        """Automatic mode: recent chats of one project, for the agent open in it.
+
+        The workspace comes from the agent. When this server was started inside
+        a repository, only that repository is allowed; Cursor gives a shared
+        server no reliable folder, so there its word has to be taken.
+        """
+        if not isinstance(workspace, str) or not Path(workspace).is_absolute():
+            raise SafetyError("Pass the absolute path of the open workspace.")
+        try:
+            root = repository(project_path(workspace))
+        except (OSError, RuntimeError):
+            raise SafetyError("Workspace folder not found.") from None
+        started = repository(server_cwd) if server_cwd is not None else None
+        if agent != "cursor" and started is not None and (started / ".git").exists() and started != root:
+            raise SafetyError("Automatic mode only reads the project this agent is open in.")
+        base = os.path.normcase(str(root))
+
+        def belongs(directory):
+            if label := re.fullmatch(r"\(cursor: (.+)\)", directory):
+                return _slug(label[1]) == _slug(str(root))
+            value = os.path.normcase(directory.rstrip("\\/"))
+            return value == base or value.startswith(base + os.sep)
+
+        with self.store.connect() as db:
+            rows = [dict(row) for row in db.execute(
+                """SELECT id,agent,directory,title,updated,(SELECT count(*) FROM session_messages WHERE session_id=s.id) AS total
+                   FROM universal_sessions s WHERE title LIKE ? ESCAPE '!' OR EXISTS
+                   (SELECT 1 FROM session_messages m WHERE m.session_id=s.id AND m.body LIKE ? ESCAPE '!')
+                   ORDER BY updated DESC""", (_pattern(query), _pattern(query)))]
+            rows = [row for row in rows if belongs(row["directory"])]
+            # The chat asking is itself being captured: drop the caller's live one.
+            live = next((row for row in rows if row["agent"] == agent), None)
+            if live and (datetime.now(timezone.utc) - datetime.fromisoformat(live["updated"])).total_seconds() < 300:
+                rows.remove(live)
+            rows, result, left = rows[:3], [], MAX_CONTINUE
+            for index, row in enumerate(rows):
+                budget = left // 2 if index < len(rows) - 1 else left
+                parts, used = [], 0
+                for item in db.execute("SELECT role,body FROM session_messages WHERE session_id=? ORDER BY ordinal DESC", (row["id"],)):
+                    entry = f"{item['role'].upper()}: {item['body']}"
+                    if used + len(entry) > budget:
+                        if not parts:
+                            parts.append(f"{item['role'].upper()} (tail only): {item['body'][-(budget - 40):]}")
+                            used = budget
+                        break
+                    parts.append(entry)
+                    used += len(entry) + 2
+                left -= used
+                result.append({"agent": row["agent"], "title": row["title"], "last_active": row["updated"],
+                               "messages_included": len(parts), "messages_total": row["total"], "text": "\n\n".join(reversed(parts))})
+            db.execute("INSERT INTO auto_reads(agent,workspace,session_ids,created) VALUES(?,?,?,?)",
+                       (agent, str(root), json.dumps([row["id"] for row in rows]), now()))
+        return {"workspace": str(root), "conversations": result}
+
+    def auto_reads(self):
+        with self.store.connect() as db:
+            return [dict(r) for r in db.execute("SELECT agent,workspace,session_ids,created FROM auto_reads ORDER BY id DESC LIMIT 100")]
 
     def _attachment_record(self, ident, *, project=None, agent=None):
         if not isinstance(ident, str) or not re.fullmatch(r"[a-f0-9]{32}", ident):
