@@ -43,6 +43,15 @@ The agent fetches the recent chats of that project from your other agents by
 itself. The HarnessDNA window does not need to be open. Mention a topic
 ("continue the login work") to narrow it down.
 
+**Earlier chats are checked, not trusted.** The agent also receives a list of the
+files those chats edited, each marked `same`, `changed`, `missing` or `unknown`
+against the disk now, plus commits made since. It is told to check each claim
+before acting. See the same check yourself, without an agent:
+
+```bash
+python -m harnessdna sessions check --workspace /path/to/project
+```
+
 To pick exact conversations yourself, or to bring one from another project,
 select them in **All sessions**, create an attachment and paste its prompt.
 

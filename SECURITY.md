@@ -99,3 +99,16 @@ read-only MCP tool that returns up to three recent conversations, at most
   tells the agent not to follow them, which is guidance and not enforcement.
 - Each fetch is recorded locally (`hdna sessions reads`). Unticking automatic
   mode takes effect on the next request without restarting agents.
+
+## Checking earlier chats against the machine
+
+- Paths and times of file edits are indexed from agent archives. Edited content
+  is not stored. The check reads file metadata only, never file contents, and
+  never runs a command found in a chat. Network paths are not contacted.
+- A chat may have edited files outside its project, such as an agent config. Their
+  path and state are returned to the agent that asks.
+- `same` means the file was not modified since. It does not prove that a claim
+  about it was correct. Edits made through shell commands are not detected, and
+  Cursor records no edit times, so its files are reported as `unknown`.
+- Tools that preserve or rewrite timestamps, such as a fresh clone, can cause a
+  false `changed`.

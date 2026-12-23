@@ -90,6 +90,9 @@ def parser():
     ls.add_argument("--limit", type=int, default=100)
     cmds.add_parser("projects")
     cmds.add_parser("reads", help="Show which chats agents fetched in automatic mode")
+    check = cmds.add_parser("check", help="Compare files edited in a project's recent chats with the disk now")
+    check.add_argument("--workspace", default=".")
+    check.add_argument("--query", default="")
     show = cmds.add_parser("show")
     show.add_argument("id")
     show.add_argument("--offset", type=int, default=0)
@@ -135,6 +138,11 @@ def session_command(args, store):
         display(hub.list(args.query, args.agent, args.workspace, args.limit))
     elif action == "projects":
         display(hub.projects())
+    elif action == "check":
+        found = hub.continue_work("user", str(Path(args.workspace).expanduser().resolve()), args.query)
+        for row in found["conversations"]:
+            del row["text"]
+        display(found)
     elif action == "reads":
         display(hub.auto_reads())
     elif action == "show":
