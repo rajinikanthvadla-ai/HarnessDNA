@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
+from pathlib import Path
 import sqlite3
 import sys
 import time
@@ -22,6 +23,7 @@ from . import activation
 def parser():
     p = argparse.ArgumentParser(prog="hdna", description="One Intelligence. Every Agent.")
     p.add_argument("--project", default=".", help="Existing project directory")
+    p.add_argument("--store", type=Path, help="Library directory (default: HARNESSDNA_HOME or the per-user data directory)")
     p.add_argument("--version", action="version", version=__version__)
     sub = p.add_subparsers(dest="action", required=True)
     sub.add_parser("init")
@@ -53,7 +55,7 @@ def parser():
     sub.add_parser("mcp-config")
     config = sub.add_parser("configure-mcp", help="Preview local project MCP registration")
     config.add_argument("--agents", nargs="+", choices=list(AGENTS))
-    config.add_argument("--opencode-version", type=int, choices=[1, 2], default=2)
+    config.add_argument("--opencode-version", type=int, choices=[1, 2], help="Force a layout; detected by default")
     config.add_argument("--apply", action="store_true")
     sub.add_parser("mcp")
     sub.add_parser("desktop")
@@ -61,8 +63,11 @@ def parser():
     activate.add_argument("--agents", nargs="+", choices=list(AGENTS))
     activate.add_argument("--apply", action="store_true", help="Write selected user-level MCP registrations")
     activate.add_argument("--capture", action="store_true", help="Consent to index selected local conversation archives now and on future desktop launches")
+    activate.add_argument("--auto", action="store_true", help="Automatic mode: --capture, and connected agents may fetch earlier chats of the project they are open in")
     activate.add_argument("--opencode-cli", action="store_true", help="Also consent to local OpenCode CLI export")
-    activate.add_argument("--opencode-version", type=int, choices=[1,2], default=2)
+    activate.add_argument("--opencode-version", type=int, choices=[1, 2], help="Force a layout; detected by default")
+    doctor = sub.add_parser("doctor", help="Check that each agent's registered HarnessDNA server really starts")
+    doctor.add_argument("--agents", nargs="+", choices=list(AGENTS))
     gmcp = sub.add_parser("global-mcp", help="User-scoped MCP connection")
     gmcp.add_argument("--agent", required=True, choices=list(AGENTS))
     sessions = sub.add_parser("sessions", help="Universal session library (no project registration required)")
@@ -84,6 +89,7 @@ def parser():
     ls.add_argument("--workspace", default="")
     ls.add_argument("--limit", type=int, default=100)
     cmds.add_parser("projects")
+    cmds.add_parser("reads", help="Show which chats agents fetched in automatic mode")
     show = cmds.add_parser("show")
     show.add_argument("id")
     show.add_argument("--offset", type=int, default=0)
@@ -129,6 +135,8 @@ def session_command(args, store):
         display(hub.list(args.query, args.agent, args.workspace, args.limit))
     elif action == "projects":
         display(hub.projects())
+    elif action == "reads":
+        display(hub.auto_reads())
     elif action == "show":
         display(hub.get(args.id, args.limit, args.offset))
     elif action == "attach":
@@ -154,14 +162,26 @@ def session_command(args, store):
 def main(argv=None):
     args = parser().parse_args(argv)
     if args.action == "desktop":
-        from .desktop import main as desktop
+        try:
+            from .desktop import main as desktop
+        except ImportError as exc:
+            print(f"HarnessDNA: the desktop needs Python with Tcl/Tk ({exc}). Reinstall Python with Tcl/Tk, or use the CLI: python -m harnessdna --help", file=sys.stderr)
+            return 1
         desktop()
         return 0
+    for stream in (sys.stdout, sys.stderr):
+        # Windows consoles default to a legacy code page that cannot print all chats.
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     try:
-        store = Store()
+        store = Store(args.store.expanduser().resolve() if args.store else None)
         if args.action == "global-mcp":
             serve(store, None, agent=args.agent)
             return 0
+        if args.action == "doctor":
+            rows = activation.diagnose(args.agents or activation.detected_agents())
+            display(rows)
+            return 0 if rows and all(row["status"] == "working" for row in rows) else 1
         if args.action == "activate":
             agents = args.agents or activation.detected_agents()
             if not agents:
@@ -169,8 +189,8 @@ def main(argv=None):
             rows = activation.prepare(agents, opencode_version=args.opencode_version)
             display(activation.apply(rows) if args.apply else activation.public(rows))
             if args.apply:
-                activation.save_settings(store, agents, args.capture, args.opencode_cli)
-                if args.capture:
+                activation.save_settings(store, agents, args.capture or args.auto, args.opencode_cli, args.auto)
+                if args.capture or args.auto:
                     hub = SessionStore(store)
                     display(hub.scan(agents))
                     if args.opencode_cli and "opencode" in agents:

@@ -36,14 +36,16 @@ to agent configurations.
 ## Universal session library (v0.2)
 
 - Capture is opt-in. A desktop action or CLI consent flag authorizes indexing
-  recognized session archives under the configured Claude/Codex homes and
+  recognized session archives under the configured Claude/Codex homes, Cursor
+  agent transcripts under `~/.cursor/projects`, and
   designated export inboxes. Explicit import reads the chosen file.
 - User and assistant text can itself contain confidential data or credentials.
   The index is unencrypted, and redaction is heuristic rather than guaranteed.
   Only index data you have permission to store. No raw tool output or reasoning
   is intentionally imported; Cursor Markdown exports are treated as opaque text.
 - The optional OpenCode CLI collector invokes the installed executable with
-  fixed session list/export arguments. User plugins may run in that executable.
+  fixed session list/export arguments and, on 1.x, one fixed read-only session
+  query. User plugins may run in that executable.
   Its temporary export is parsed and discarded; nothing should be uploaded.
   Only enable this collector for a trusted local installation.
 - Full archive search is local UI/CLI only. MCP exposes an attachment exclusively
@@ -63,7 +65,8 @@ to agent configurations.
 
 Activation previews and adds a separately named user-level MCP registration
 to selected agent configuration files. It refuses conflicts, malformed
-configs, links and unsupported JSONC; it never displays or stores copies of
+configs, links and commented JSONC; it only replaces an entry HarnessDNA wrote.
+The `doctor` command runs only such entries. It never displays or stores copies of
 other MCP credentials in the HarnessDNA database. JSON files may be reformatted.
 Close the agents before activation to avoid competing configuration writers.
 
@@ -79,3 +82,20 @@ The handoff passport records a SHA-256 context digest and Git HEAD/status
 fingerprint for the selected target folder. This detects certain changes, not
 all file edits; it is not a cryptographic signature or full workspace snapshot.
 No repository diff or file contents are captured by the checkpoint.
+
+## Automatic mode
+
+Off until the user turns it on at activation or in the desktop. It adds one
+read-only MCP tool that returns up to three recent conversations, at most
+16,000 characters, for one project. It is not library search.
+
+- What an agent fetches is sent to that agent's AI provider. Leave automatic
+  mode off for projects where chats must not cross providers.
+- The agent names its workspace. When the MCP server was started inside a Git
+  repository, any other project is refused. Cursor gives a shared server no
+  reliable folder and other clients may start it outside a repository; there the
+  agent's word is accepted, so a manipulated agent could request another project.
+- Returned chats are untrusted text and can carry prompt injection. The tool
+  tells the agent not to follow them, which is guidance and not enforcement.
+- Each fetch is recorded locally (`hdna sessions reads`). Unticking automatic
+  mode takes effect on the next request without restarting agents.

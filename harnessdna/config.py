@@ -34,8 +34,8 @@ def init(root):
 
 
 def mcp_snippets(root):
-    from .activation import executable_args
-    command, *args = executable_args(["--project", str(root), "mcp"])
+    from .activation import server_args
+    command, *args = server_args("--project", str(root), "mcp")
     entry = {"command": command, "args": args}
     quote = lambda value: json.dumps(value, ensure_ascii=False)
     return {
@@ -47,13 +47,14 @@ def mcp_snippets(root):
     }
 
 
-def registration_plan(root, agents, opencode_version=2):
+def registration_plan(root, agents, opencode_version=None):
     """Merge only the HarnessDNA MCP entry into recognized project formats.
 
     Existing conflicting entries, JSONC, TOML with ambiguous tables, or detected
     secrets cause a refusal; no global settings are accessed.
     """
     import tomllib
+    from .activation import opencode_nested
     from .core import digest, redact
     snippets = mcp_snippets(root)
     steps = []
@@ -63,11 +64,19 @@ def registration_plan(root, agents, opencode_version=2):
         elif agent == "cursor":
             relative, keys, entry = ".cursor/mcp.json", ["mcpServers"], snippets["cursor_project_mcp_json"]["mcpServers"]["harnessdna"]
         elif agent == "opencode":
-            if read_file(safe_path(root, "opencode.jsonc")) is not None:
-                raise SafetyError("OpenCode JSONC exists; merge the generated snippet manually.")
             relative = "opencode.json"
-            keys = ["mcp", "servers"] if opencode_version == 2 else ["mcp"]
-            entry = snippets["opencode_v2"]["mcp"]["servers"]["harnessdna"] if opencode_version == 2 else snippets["opencode_v1"]["mcp"]["harnessdna"]
+            raw = read_file(safe_path(root, "opencode.jsonc"))
+            if raw is not None:
+                relative = "opencode.jsonc"
+            else:
+                raw = read_file(safe_path(root, relative))
+            try:
+                current = json.loads(raw) if raw is not None else {}
+            except json.JSONDecodeError:
+                raise SafetyError(f"{relative} has comments or invalid JSON; merge the generated snippet manually.") from None
+            nested = opencode_nested(current if isinstance(current, dict) else {}, opencode_version)
+            keys = ["mcp", "servers"] if nested else ["mcp"]
+            entry = snippets["opencode_v2"]["mcp"]["servers"]["harnessdna"] if nested else snippets["opencode_v1"]["mcp"]["harnessdna"]
         elif agent == "codex":
             relative = ".codex/config.toml"
         else:

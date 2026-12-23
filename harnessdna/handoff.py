@@ -5,7 +5,7 @@ import shutil
 import subprocess
 
 from .adapters import AGENTS
-from .core import SafetyError, redact
+from .core import NO_WINDOW, SafetyError, redact
 from .sync import context
 
 
@@ -15,7 +15,8 @@ def git_summary(root) -> str:
         return "Git unavailable."
     try:
         output = subprocess.run([git, "-C", str(root), "--no-optional-locks", "status", "--short", "--branch"],
-                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, check=False)
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", timeout=5, check=False, creationflags=NO_WINDOW)
         if output.returncode:
             return "Git status unavailable."
         # Do not read source diffs, untracked file contents, remotes or credential configuration.
