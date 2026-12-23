@@ -18,6 +18,7 @@ from .mcp import serve
 from .sync import capture, plan, apply
 from .sessions import SessionStore, PARSERS
 from . import activation
+from .rescue import rescue
 
 
 def parser():
@@ -59,6 +60,13 @@ def parser():
     config.add_argument("--apply", action="store_true")
     sub.add_parser("mcp")
     sub.add_parser("desktop")
+    res = sub.add_parser("rescue", help="Agent stopped mid-task? Continue its last chat of this project in another agent")
+    res.add_argument("--workspace", default=".", help="Project folder (default: current folder)")
+    res.add_argument("--from", dest="source", choices=list(PARSERS), default="", help="Only take over a chat from this agent")
+    res.add_argument("--to", dest="target", choices=list(AGENTS), default="", help="Agent to continue in; asked when omitted")
+    res.add_argument("--query", default="", help="Word or phrase the chat must contain")
+    res.add_argument("--no-start", action="store_true", help="Only write the hand-over file and print the prompt")
+    res.add_argument("--yes", action="store_true", help="Consent to reading local chats and handing them to --to without asking")
     activate = sub.add_parser("activate", help="Connect agents once for every project")
     activate.add_argument("--agents", nargs="+", choices=list(AGENTS))
     activate.add_argument("--apply", action="store_true", help="Write selected user-level MCP registrations")
@@ -186,6 +194,8 @@ def main(argv=None):
         if args.action == "global-mcp":
             serve(store, None, agent=args.agent)
             return 0
+        if args.action == "rescue":
+            return rescue(store, args.workspace, args.source, args.target, args.query, args.yes, not args.no_start)
         if args.action == "doctor":
             rows = activation.diagnose(args.agents or activation.detected_agents())
             display(rows)
@@ -267,3 +277,8 @@ def main(argv=None):
     except (SafetyError, OSError, UnicodeError, sqlite3.Error, ValueError) as exc:
         print(f"HarnessDNA: {exc}", file=sys.stderr)
         return 1
+
+
+def app():
+    """Installed `harnessdna` command: the window without arguments, else the CLI."""
+    return main(sys.argv[1:] or ["desktop"])

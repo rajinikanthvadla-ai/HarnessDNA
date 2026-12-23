@@ -8,7 +8,7 @@ agent. Continue work with portable context instead of rebuilding your knowledge.
 
 HarnessDNA is an independent open-source project founded by **Rajinikanth Vadla**.
 
-> **v0.3.0-alpha.1 — experimental.** The session adapters, storage and MCP
+> **v0.3.0-alpha.2 — experimental.** The session adapters, storage and MCP
 > handoff are tested using synthetic provider-shaped fixtures. Real client
 > versions and native desktop binaries still need validation. Review
 > [the security policy](../SECURITY.md) before indexing private conversations.
