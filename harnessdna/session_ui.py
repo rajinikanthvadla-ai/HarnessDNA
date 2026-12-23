@@ -45,13 +45,14 @@ class SessionWorkspace:
         ttk.Button(controls, text="Activate HarnessDNA", command=self.activate, style="Accent.TButton").pack(side="left", padx=(0, 8))
         ttk.Button(controls, text="Capture now", command=self.confirm_scan).pack(side="left", padx=(0, 8))
         ttk.Button(controls, text="Import export file", command=self.import_export).pack(side="left", padx=(0, 8))
+        ttk.Button(controls, text="Test connections", command=self.test_connections).pack(side="left", padx=(0, 8))
         ttk.Checkbutton(controls, text="Auto capture", variable=self.watch, command=self.toggle_watch).pack(side="left")
         ttk.Checkbutton(controls, text="OpenCode CLI", variable=self.opencode_cli, command=self.toggle_opencode).pack(side="left", padx=8)
         self.scan_status = ttk.Label(panel, text="Activate once to connect supported agents, then search and attach sessions.", wraplength=820)
         self.scan_status.pack(anchor="w", pady=(0, 7))
-        self.table = ttk.Treeview(panel, columns=("agent", "title", "directory", "messages"), show="headings", height=8, selectmode="extended")
-        for key, label, width in (("agent", "Agent", 80), ("title", "Conversation", 295),
-                                  ("directory", "Workspace", 330), ("messages", "Messages", 65)):
+        self.table = ttk.Treeview(panel, columns=("agent", "title", "directory", "updated", "messages"), show="headings", height=6, selectmode="extended")
+        for key, label, width in (("agent", "Agent", 80), ("title", "Conversation", 280),
+                                  ("directory", "Workspace", 270), ("updated", "Last active (UTC)", 130), ("messages", "Messages", 65)):
             self.table.heading(key, text=label)
             self.table.column(key, width=width)
         self.table.pack(fill="x")
@@ -62,9 +63,12 @@ class SessionWorkspace:
         ttk.Combobox(bar, textvariable=self.target, values=list(AGENTS), state="readonly", width=12).pack(side="left", padx=8)
         ttk.Button(bar, text="Create attachment", command=self.attach, style="Accent.TButton").pack(side="left", padx=(0, 8))
         ttk.Button(bar, text="Forget selected", command=self.forget).pack(side="right")
-        self.transcript = app.text(panel, 8)
+        # Reserve the copy buttons before the expanding text box, which would
+        # otherwise push them out of the window at the default size.
         bar2 = ttk.Frame(panel)
-        bar2.pack(fill="x")
+        bar2.pack(side="bottom", fill="x")
+        self.transcript = app.text(panel, 8)
+        self.shown = None
         ttk.Button(bar2, text="Copy full attachment", command=lambda: self.copy("body")).pack(side="left", padx=(0, 8))
         ttk.Button(bar2, text="Copy MCP retrieval prompt", command=lambda: self.copy("prompt")).pack(side="left")
         memory = app.tab("Global memory")
@@ -94,7 +98,7 @@ class SessionWorkspace:
         dialog.title("Activate HarnessDNA")
         dialog.transient(self.app.window)
         dialog.grab_set()
-        dialog.geometry("560x430")
+        dialog.geometry("560x480")
         panel = ttk.Frame(dialog, padding=18)
         panel.pack(fill="both", expand=True)
         ttk.Label(panel, text="Connect once. Use every project.", font=("TkDefaultFont", 16, "bold")).pack(anchor="w")
@@ -105,6 +109,8 @@ class SessionWorkspace:
             ttk.Checkbutton(panel, text=info["label"] + ("  ·  detected" if name in found else "  ·  not detected"), variable=selected[name]).pack(anchor="w", pady=3)
         capture = tk.BooleanVar(value=False)
         ttk.Checkbutton(panel, text="Allow local chat capture and auto-sync while app is open", variable=capture).pack(anchor="w", pady=(14, 0))
+        cli = tk.BooleanVar(value=self.opencode_cli.get())
+        ttk.Checkbutton(panel, text="Also run the OpenCode CLI to export its sessions (its plugins may load)", variable=cli).pack(anchor="w")
         ttk.Label(panel, text="Private conversations stay in an unencrypted local index. Choose only workspaces you are authorized to capture.", wraplength=490).pack(anchor="w", pady=5)
         def connect():
             agents = [name for name, value in selected.items() if value.get()]
@@ -119,6 +125,7 @@ class SessionWorkspace:
                 results = activation.apply(plan)
                 self.capture_agents = agents
                 self.watch.set(capture.get())
+                self.opencode_cli.set(cli.get())
                 activation.save_settings(self.app.store, agents, capture.get(), self.opencode_cli.get())
                 report = "\n".join(f"{r['agent']}: {r['status']} {r['detail']}" for r in results)
                 dialog.destroy()
@@ -130,13 +137,26 @@ class SessionWorkspace:
                 messagebox.showerror("Activation", str(exc), parent=dialog)
         ttk.Button(panel, text="Review and activate", command=connect, style="Accent.TButton").pack(anchor="e", pady=15)
 
+    def test_connections(self):
+        if self.busy:
+            return
+        self.busy = True
+        self.scan_status.configure(text="Starting each registered HarnessDNA server…")
+        def worker():
+            try:
+                self.events.put(("doctor", activation.diagnose(list(AGENTS))))
+            except Exception as exc:
+                self.events.put(("error", type(exc).__name__))
+        threading.Thread(target=worker, daemon=True).start()
+
     def refresh(self):
         selection = self.table.selection()
         self.table.delete(*self.table.get_children())
         rows = self.hub.list(self.query.get(), "" if self.agent.get() == "all" else self.agent.get(),
                              "" if self.workspace.get() == "all" else self.workspace.get(), 500)
         for row in rows:
-            self.table.insert("", "end", iid=row["id"], values=(row["agent"], row["title"], row["directory"], row["messages"]))
+            self.table.insert("", "end", iid=row["id"], values=(row["agent"], row["title"], row["directory"],
+                                                                   row["updated"][:16].replace("T", " "), row["messages"]))
         keep = [ident for ident in selection if self.table.exists(ident)]
         if keep:
             self.table.selection_set(keep)
@@ -146,8 +166,10 @@ class SessionWorkspace:
 
     def show(self):
         selected = self.table.selection()
-        if not selected:
+        # Refresh restores the selection; do not overwrite a displayed attachment.
+        if not selected or selected == self.shown:
             return
+        self.shown = selected
         try:
             row = self.hub.get(selected[0], 100)
             output = f"{row['title']}\n{row['agent']} · {row['directory']}\n{row['total']} messages (showing first {len(row['messages'])})\n\n"
@@ -204,10 +226,14 @@ class SessionWorkspace:
         else:
             self.busy = False
             if status == "ok":
-                self.refresh()
+                if value["updated"]:
+                    self.refresh()
                 self.scan_status.configure(text=f"Capture complete: {value['scanned']} inspected, {value['updated']} updated, {len(value['errors'])} reported errors.")
+            elif status == "doctor":
+                self.scan_status.configure(text="Connections: " + ", ".join(f"{r['agent']} {r['status']}" for r in value))
+                messagebox.showinfo("Connections", "\n\n".join(f"{r['agent']}: {r['status']}\n{r['detail']}" for r in value), parent=self.app.window)
             else:
-                self.scan_status.configure(text=f"Capture failed: {value}")
+                self.scan_status.configure(text=f"Failed: {value}")
         self.app.window.after(250, self.poll)
 
     def tick(self):

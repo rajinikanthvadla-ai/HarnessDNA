@@ -36,14 +36,16 @@ to agent configurations.
 ## Universal session library (v0.2)
 
 - Capture is opt-in. A desktop action or CLI consent flag authorizes indexing
-  recognized session archives under the configured Claude/Codex homes and
+  recognized session archives under the configured Claude/Codex homes, Cursor
+  agent transcripts under `~/.cursor/projects`, and
   designated export inboxes. Explicit import reads the chosen file.
 - User and assistant text can itself contain confidential data or credentials.
   The index is unencrypted, and redaction is heuristic rather than guaranteed.
   Only index data you have permission to store. No raw tool output or reasoning
   is intentionally imported; Cursor Markdown exports are treated as opaque text.
 - The optional OpenCode CLI collector invokes the installed executable with
-  fixed session list/export arguments. User plugins may run in that executable.
+  fixed session list/export arguments and, on 1.x, one fixed read-only session
+  query. User plugins may run in that executable.
   Its temporary export is parsed and discarded; nothing should be uploaded.
   Only enable this collector for a trusted local installation.
 - Full archive search is local UI/CLI only. MCP exposes an attachment exclusively
@@ -63,7 +65,8 @@ to agent configurations.
 
 Activation previews and adds a separately named user-level MCP registration
 to selected agent configuration files. It refuses conflicts, malformed
-configs, links and unsupported JSONC; it never displays or stores copies of
+configs, links and commented JSONC; it only replaces an entry HarnessDNA wrote.
+The `doctor` command runs only such entries. It never displays or stores copies of
 other MCP credentials in the HarnessDNA database. JSON files may be reformatted.
 Close the agents before activation to avoid competing configuration writers.
 

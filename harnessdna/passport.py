@@ -8,6 +8,8 @@ import hashlib
 import shutil
 import subprocess
 
+from .core import NO_WINDOW
+
 
 def checkpoint(root):
     git = shutil.which("git")
@@ -15,7 +17,8 @@ def checkpoint(root):
         return {"available": False}
     def call(*args):
         result = subprocess.run([git, "-C", str(root), "--no-optional-locks", "-c", "core.fsmonitor=false", *args],
-                                capture_output=True, timeout=5, check=True)
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=True,
+                                creationflags=NO_WINDOW)
         return result.stdout
     try:
         head = call("rev-parse", "HEAD").strip().decode("ascii")

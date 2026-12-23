@@ -40,6 +40,15 @@ Copy the generated retrieval prompt into the new session. The target agent
 can fetch the approved context through HarnessDNA MCP. If registration is
 blocked by an incompatible config, copy the context directly instead.
 
+**Check it.** Select **Test connections**, or run the command below. It starts
+each registered server the way the agent does and reports `working`, `failed`
+or `not registered`. If you move this folder or upgrade Python, activate again;
+HarnessDNA refreshes its own entry.
+
+```bash
+python -m harnessdna doctor
+```
+
 ## How it works
 
 ```mermaid
@@ -62,12 +71,15 @@ flowchart LR
 | --- | --- |
 | Claude Code | Local archive polling |
 | Codex | Local archive polling |
-| OpenCode | Opt-in CLI/export polling |
-| Cursor | Markdown export import; native automatic capture pending |
+| OpenCode | Opt-in CLI/export polling, all projects on 1.x |
+| Cursor | Agent transcript polling (experimental); Markdown export import |
 
 ## Project status
 
-**v0.3.0-alpha.1 · Experimental source release.** Archive formats and MCP
+**v0.3.0-alpha.1 · Experimental source release.** Capture and retrieval were
+exercised on Linux with the real Claude Code 2.1.357, Codex 0.180.0 and OpenCode
+1.19.6 clients against a stub model. Cursor and OpenCode 2.x follow their
+published formats but have not been run end to end. Archive formats and MCP
 registration vary by client version. Native interoperability and packaged
 Mac/Windows builds require validation. The library is local but unencrypted;
 capture needs consent. A handoff is portable reference context, not native

@@ -59,6 +59,13 @@ class CoreTests(unittest.TestCase):
         self.store.review(self.project, ident, True, allow_flagged=True)
         self.assertNotIn("super-secret-token", context(self.store, self.project))
 
+    def test_redacts_common_credential_shapes(self):
+        for text in ("OPENAI_API_KEY=hunter2value","DB_PASSWORD=hunter2value",'{"password": "hunter2value"}',
+                     "AWS_SECRET_ACCESS_KEY=hunter2value","Authorization: Bearer hunter2value","postgres://user:hunter2value@db/app"):
+            self.assertNotIn("hunter2value",redact(text)[0],text)
+        for text in ("Fix the password reset page","See http://localhost:8080/docs and a@b.example"):
+            self.assertEqual((text,False),redact(text))
+
     def test_isolation(self):
         self.approve("private project")
         other = self.base / "other"

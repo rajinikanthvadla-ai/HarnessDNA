@@ -1,5 +1,7 @@
 """Synthetic provider-shaped transcript fixtures; no private user conversations."""
 import json
+import re
+import subprocess
 import os
 from pathlib import Path
 import tempfile
@@ -7,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from harnessdna.core import Store, SafetyError
-from harnessdna.sessions import SessionStore, MAX_ATTACHMENT
+from harnessdna.sessions import SessionStore, MAX_ATTACHMENT, MAX_LINE
 from harnessdna.mcp import handle
 
 
@@ -106,16 +108,65 @@ class SessionTests(unittest.TestCase):
     def test_opencode_cli_invocation(self):
         listing = [{"id":"ses_good","updated":100},{"id":"--danger","updated":1}]
         exported = {"info":{"id":"ses_good","directory":str(self.root)},"messages":[{"type":"user","content":[{"type":"text","text":"Hello"}]}]}
-        calls = []
-        def fake_run(args, **kwargs):
-            calls.append(args)
-            kwargs["stdout"].write(json.dumps(listing if args[2] == "list" else exported).encode())
-        with patch("harnessdna.sessions.shutil.which",return_value="/fake/opencode"), patch("harnessdna.sessions.subprocess.run",side_effect=fake_run):
-            self.assertEqual(1,self.hub.refresh_opencode()["updated"])
-            self.assertEqual(0,self.hub.refresh_opencode()["updated"])
-        self.assertEqual([["/fake/opencode","session","list","--max-count","50","--format","json"],
-                          ["/fake/opencode","session","export","ses_good"],
-                          ["/fake/opencode","session","list","--max-count","50","--format","json"]],calls)
+        def refresh(version):
+            calls = []
+            def fake_run(args, **kwargs):
+                if args[1] == "--version":
+                    return subprocess.CompletedProcess(args, 0, stdout=version)
+                calls.append(args[1:])
+                kwargs["stdout"].write(json.dumps(exported if "export" in args else listing).encode())
+            with patch("harnessdna.sessions.shutil.which",return_value="/fake/opencode"), patch("harnessdna.sessions.subprocess.run",side_effect=fake_run):
+                return self.hub.refresh_opencode()["updated"], calls
+        updated, calls = refresh("1.19.6\n")
+        self.assertEqual(1,updated)
+        self.assertEqual("db",calls[0][0])
+        self.assertEqual(["export","ses_good"],calls[1])
+        self.assertEqual(2,len(calls))
+        self.assertEqual(0,refresh("1.19.6\n")[0])
+        listing[0]["updated"] = 101
+        self.assertEqual((1,[["session","list","--max-count","50","--format","json"],["session","export","ses_good"]]),refresh("2.6.7\n"))
+
+    def test_oversized_record_does_not_lose_conversation(self):
+        path = self.codex()
+        lines = path.read_text(encoding="utf-8").splitlines()
+        lines.insert(1,json.dumps({"type":"response_item","payload":{"image":"x"*(MAX_LINE+10)}}))
+        path.write_text("\n".join(lines)+"\n",encoding="utf-8")
+        ident, _ = self.hub.ingest("codex",path)
+        self.assertEqual(2,self.hub.get(ident)["total"])
+
+    def test_claude_client_noise_is_not_chat(self):
+        path = self.base/"noise.jsonl"
+        texts = ["<command-name>/clear</command-name>","<local-command-stdout>ok</local-command-stdout>","<system-reminder>hidden</system-reminder>Real question"]
+        self.write_jsonl(path,[{"type":"user","sessionId":"n","cwd":str(self.root),"uuid":str(i),"message":{"role":"user","content":t}} for i,t in enumerate(texts)])
+        ident, _ = self.hub.ingest("claude",path)
+        self.assertEqual("Real question",self.hub.list()[0]["title"])
+        self.assertEqual(1,self.hub.get(ident)["total"])
+
+    def test_cursor_native_transcripts(self):
+        self.hub.ingest("codex",self.codex())
+        encoded = re.sub(r"[^A-Za-z0-9]+","-",str(self.root)).strip("-")
+        base = self.base/"projects"
+        for name, project in (("one",encoded),("two","c-Unknown-place")):
+            folder = base/project/"agent-transcripts"/name
+            folder.mkdir(parents=True)
+            self.write_jsonl(folder/f"{name}.jsonl",[
+                {"role":"user","message":{"content":[{"type":"text","text":"<user_query>\nAdd login\n</user_query>"}]}},
+                {"role":"assistant","message":{"content":[{"type":"text","text":"Done"},{"type":"tool_use","name":"x"}]}}])
+        self.write_jsonl(base/"other.jsonl",[{"role":"user","message":{"content":"not a transcript"}}])
+        report = self.hub.scan(roots=[("cursor",base,"*.jsonl")])
+        self.assertEqual((2,[]),(report["updated"],report["errors"]))
+        rows = {r["directory"]:r for r in self.hub.list(agent="cursor")}
+        known = self.hub.list(agent="codex")[0]["directory"]
+        self.assertEqual({known,"(cursor: c-Unknown-place)"},set(rows))
+        self.assertEqual("Add login",rows[known]["title"])
+
+    def test_library_sorted_by_conversation_time(self):
+        for name, stamp in (("new","2026-03-01T10:00:00Z"),("old","2026-01-01T10:00:00Z")):
+            path = self.base/f"{name}.jsonl"
+            self.write_jsonl(path,[{"type":"session_meta","payload":{"id":name,"cwd":str(self.root)}},
+                                   {"type":"event_msg","timestamp":stamp,"payload":{"type":"user_message","message":name}}])
+            self.hub.ingest("codex",path)
+        self.assertEqual(["new","old"],[r["title"] for r in self.hub.list()])
 
     def test_malformed_archive_does_not_destroy_data(self):
         path = self.codex()

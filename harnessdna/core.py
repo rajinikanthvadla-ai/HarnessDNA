@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import tempfile
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
@@ -16,11 +17,21 @@ MAX_MEMORY = 24_000
 START = "<!-- HarnessDNA:begin -->"
 END = "<!-- HarnessDNA:end -->"
 
+# Keep background helpers (git, agent CLIs) from flashing a console on Windows.
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+# The name may be prefixed (OPENAI_API_KEY, DB_PASSWORD) or quoted (JSON), and
+# an authorization scheme must not be mistaken for the credential itself.
 _SECRET = re.compile(
-    r"(?i)(?:\b(?:api[_ -]?key|access[_ -]?token|secret|password|authorization)\b\s*[:=]\s*"
-    r"(?:\"[^\"]+\"|'[^']+'|[^\s,;]+)|\bBearer\s+[A-Za-z0-9._~+/=-]+|"
-    r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|AKIA[A-Z0-9]{16}))"
+    r"(?i)(?:(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{0,64}?"
+    r"(?:api[_ -]?key|access[_ -]?key|access[_ -]?token|auth[_-]?token|private[_-]?key|secret|passw(?:or)?d|authorization)"
+    r"\b[\"']?\s*[:=]\s*(?:(?:Bearer|Basic|Token)\s+)?"
+    r"(?:\"[^\"]+\"|'[^']+'|[^\s,;\"']+)|\bBearer\s+[A-Za-z0-9._~+/=-]+|"
+    r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|AKIA[A-Z0-9]{16}|"
+    r"xox[abeoprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{30,}|glpat-[A-Za-z0-9_-]{12,}|hf_[A-Za-z0-9]{20,}|"
+    r"npm_[A-Za-z0-9]{20,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+))"
 )
+_URL_LOGIN = re.compile(r"(?<=://)[^\s/:@]{0,256}:[^\s/@]{1,256}(?=@)")
 _PEM = re.compile(r"-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?-----END [^-\n]*PRIVATE KEY-----")
 _SUSPICIOUS = re.compile(r"(?i)\b(ignore (?:all |any )?(?:previous|prior|system) instructions|exfiltrat\w*|disable (?:all )?security|reveal (?:the )?system prompt)\b")
 
@@ -40,7 +51,8 @@ def digest(value: str | bytes) -> str:
 def redact(text: str) -> tuple[str, bool]:
     text, n1 = _PEM.subn("[REDACTED PRIVATE KEY]", text)
     text, n2 = _SECRET.subn("[REDACTED SECRET]", text)
-    return text, bool(n1 or n2)
+    text, n3 = _URL_LOGIN.subn("[REDACTED SECRET]", text)
+    return text, bool(n1 or n2 or n3)
 
 
 def project_path(value: str | Path) -> Path:

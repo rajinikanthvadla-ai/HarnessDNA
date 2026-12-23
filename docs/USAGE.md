@@ -40,11 +40,13 @@ flowchart LR
 | --- | --- | --- |
 | Claude Code | Opt-in local JSONL scan and polling | MCP / copied context |
 | Codex | Opt-in live and archived JSONL scan and polling | MCP / copied context |
-| Cursor | Explicit Markdown exports; optional watched import inbox | MCP / copied context |
+| Cursor | Opt-in agent transcript scan (experimental); Markdown exports | MCP / copied context |
 | OpenCode | JSON export import; optional local CLI list/export polling | MCP / copied context |
 
-The archive parsers are experimental and version-dependent. Cursor does not
-have a verified automatic native history adapter yet. Only supported text
+The archive parsers are experimental and version-dependent. The Cursor adapter
+reads `~/.cursor/projects/*/agent-transcripts` and has not been verified against
+a live client. Cursor stores no exact workspace path, so a session is linked to
+a workspace only when another agent or project already identifies it. Only supported text
 records are collected; not every event or proprietary internal session state
 is portable. Attachments are bounded snapshots, not native chat replay.
 
@@ -96,6 +98,9 @@ The first command previews; the second connects the selected agents and
 explicitly consents to local archive capture while the desktop app is open.
 Use only the agents you have installed. Close and restart them around activation.
 See the activation statuses; a blocked configuration requires manual review.
+Run `python -m harnessdna doctor` to start each registered server and confirm it
+answers. The OpenCode config layout (1.x or 2.x) is detected; a config containing
+comments is left alone and the entry to paste is printed.
 The global MCP entry is named harnessdna_global. It can retrieve selected
 attachments by a random ID for the configured target agent, and read explicitly
 shared global notes. It cannot browse the whole conversation catalog.
@@ -105,6 +110,7 @@ harnessdna_global entry from the agent settings to disconnect.
 ## CLI: universal capture and discovery
 
 ```sh
+hdna doctor
 hdna sessions scan --consent
 hdna sessions projects
 hdna sessions list --query authentication
@@ -137,7 +143,7 @@ hdna sessions import opencode session.json
 
 For watched exports, place Cursor Markdown under the local data directory's
 `imports/cursor/` and OpenCode JSON under `imports/opencode/`. These directories
-are not created or populated automatically. Cursor inbox exports lack project
+are not created or populated automatically. Cursor Markdown inbox exports lack project
 metadata; associate them explicitly or approve cross-project attachment.
 
 ## CLI: continue from any supported agent
@@ -222,7 +228,7 @@ does not send telemetry or use a hosted backend.
 The project config registration stores a local absolute executable path.
 Do not commit generated machine-specific config. JSONC and conflicts are
 intentionally not overwritten. Use `hdna mcp-config` for snippets and
-`--opencode-version 1` for older OpenCode configuration.
+`--opencode-version` only to force a layout.
 
 References: [Claude Code sessions](https://code.claude.com/docs/en/how-claude-code-works),
 [Codex rollout implementation](https://github.com/openai/codex/tree/main/codex-rs/rollout),
@@ -242,7 +248,7 @@ and [build and packaging](BUILD.md).
 ## Roadmap
 
 - Validate real-world client session formats and native app packages.
-- Cursor automatic history adapter using a supported integration, where available.
+- Verify the Cursor transcript adapter against live clients.
 - Incremental high-volume ingestion and migration to new provider schemas.
 - Direct native session launch, explicit per-agent authorization and encrypted memory.
 - Safe declarative skills and compatible settings distribution.
