@@ -43,6 +43,13 @@ to agent configurations.
   The index is unencrypted, and redaction is heuristic rather than guaranteed.
   Only index data you have permission to store. No raw tool output or reasoning
   is intentionally imported; Cursor Markdown exports are treated as opaque text.
+- `rescue` asks before reading archives and, on first use, indexes them like a
+  normal capture, including recent OpenCode sessions. `--yes` skips both
+  questions. It writes redacted chat text to `.harnessdna/rescue/handoff.md` in
+  the project, with a `.gitignore` covering that folder, and starts the chosen
+  agent with a fixed prompt; chat text is never placed on a command line. That
+  agent sends the file to its model provider. Agent commands located inside the
+  project are ignored. The file stays until you delete it.
 - The optional OpenCode CLI collector invokes the installed executable with
   fixed session list/export arguments and, on 1.x, one fixed read-only session
   query. User plugins may run in that executable.

@@ -38,6 +38,8 @@ MAX_FILES = 20_000
 # Bump when parsing or redaction changes so unchanged archives are re-indexed.
 PARSER_VERSION = 3
 PROMPT_START = "Call the HarnessDNA session_attachment_get tool"
+RESCUE_FILE = ".harnessdna/rescue/handoff.md"
+RESCUE_START = f"Read the file {RESCUE_FILE}"
 
 _REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
 _CURSOR_QUERY = re.compile(r"<user_query>\s*(.*?)\s*</user_query>", re.DOTALL)
@@ -94,7 +96,7 @@ def _directory(value):
 def _title(messages):
     titles = [" ".join(m.text.split())[:100] for m in messages if m.role == "user"]
     # A resumed session opens with our own retrieval prompt; name it by the real request.
-    return next((t for t in titles if not t.startswith(PROMPT_START)), titles[0] if titles else "Imported conversation")
+    return next((t for t in titles if not t.startswith((PROMPT_START, RESCUE_START))), titles[0] if titles else "Imported conversation")
 
 
 def _records(path):
@@ -653,7 +655,7 @@ class SessionStore:
                 "passport": {"context_sha256": sha, "git_checkpoint": baseline},
                 "prompt": f"{PROMPT_START} (harnessdna_global if connected) with attachment_id {ident}. Review the handoff passport and target workspace before continuing. If Git state changed, reconcile the changes first."}
 
-    def continue_work(self, agent, workspace, query="", server_cwd=None):
+    def continue_work(self, agent, workspace, query="", server_cwd=None, source=""):
         """Automatic mode: recent chats of one project, for the agent open in it.
 
         The workspace comes from the agent. When this server was started inside
@@ -695,7 +697,7 @@ class SessionStore:
                    FROM universal_sessions s WHERE title LIKE ? ESCAPE '!' OR EXISTS
                    (SELECT 1 FROM session_messages m WHERE m.session_id=s.id AND m.body LIKE ? ESCAPE '!')
                    ORDER BY updated DESC""", (_pattern(query), _pattern(query)))]
-            rows = [row for row in rows if belongs(row["directory"])]
+            rows = [row for row in rows if (not source or row["agent"] == source) and belongs(row["directory"])]
             # The chat asking is itself being captured: drop the caller's live one.
             live = next((row for row in rows if row["agent"] == agent), None)
             if live and (datetime.now(timezone.utc) - datetime.fromisoformat(live["updated"])).total_seconds() < 300:
